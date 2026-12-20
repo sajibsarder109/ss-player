@@ -1,0 +1,44 @@
+name: Build SS Player APK
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Unit tests
+        run: gradle :app:testReleaseUnitTest --no-daemon
+      - name: Build release APKs (split per ABI)
+        env:
+          SSPLAYER_KEYSTORE_PASSWORD: ssplayer123
+        run: gradle :app:assembleRelease --no-daemon
+      - name: Rename APKs (SSPlayer-v<version>-<abi>.apk)
+        run: |
+          VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "app/build/outputs/apk/release/app-$abi-release.apk" "dist/SSPlayer-v$VERSION-$abi.apk"
+          done
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssplayer-release-apks
+          path: dist/SSPlayer-*.apk
+          if-no-files-found: error
+      - name: Attach APKs to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SSPlayer-*.apk
