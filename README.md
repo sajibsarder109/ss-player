@@ -24,6 +24,8 @@ track selection, PiP). Not affiliated with MX Player.
   (2 tracks), delay, speed, size, color, border/shadow, custom TTF/OTF font
 - Audio track selection
 - 5 Liquid Glass themes (Ocean/Violet/Teal/Sunset/Light), EN/BN strings
+- Playback error fallback: exact error detail shown; automatic retry
+  without audio delay/boost, then opposite decoder, then without audio
 - In-app updates directly from GitHub releases
 
 Not included: online subtitle search (no free no-key source; would need an
