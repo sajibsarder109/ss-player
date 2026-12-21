@@ -68,10 +68,27 @@ class Prefs(ctx: Context) {
     var bengali: Boolean get() = p.getBoolean("bn", false); set(v) = p.edit().putBoolean("bn", v).apply()
     var sort: String get() = p.getString("sort", "DATE")!!; set(v) = p.edit().putString("sort", v).apply()
     var lastUpdateCheck: Long get() = p.getLong("upd", 0); set(v) = p.edit().putLong("upd", v).apply()
+    var theme: Int get() = p.getInt("theme", 0); set(v) = p.edit().putInt("theme", v).apply()
+    var clockBattery: Boolean get() = p.getBoolean("clockbat", false); set(v) = p.edit().putBoolean("clockbat", v).apply()
+    /** "HW" or "SW" (software-prefer). Applies on next playback start. */
+    var decoderMode: String get() = p.getString("decoder", "HW")!!; set(v) = p.edit().putString("decoder", v).apply()
+    var volumeBoost: Int get() = p.getInt("boost", 100); set(v) = p.edit().putInt("boost", v).apply()
+    /** "NORMAL" or "KIDS" lock. */
+    var lockMode: String get() = p.getString("lockmode", "NORMAL")!!; set(v) = p.edit().putString("lockmode", v).apply()
+    var linkHandling: Boolean get() = p.getBoolean("links", true); set(v) = p.edit().putBoolean("links", v).apply()
+    var subColor: Int get() = p.getInt("subcolor", 0); set(v) = p.edit().putInt("subcolor", v).apply()
+    var subBorder: Boolean get() = p.getBoolean("subborder", true); set(v) = p.edit().putBoolean("subborder", v).apply()
+    var lastWatched: String get() = p.getString("lastwatched", "")!!; set(v) = p.edit().putString("lastwatched", v).apply()
+
+    fun finished(): Set<String> = p.getStringSet("finished", emptySet()) ?: emptySet()
+    fun watchedUris(): Set<String> = finished() + recents().toSet()
 
     fun savePosition(uri: String, pos: Long, dur: Long) {
-        if (dur > 0 && pos > dur - 5000) p.edit().remove("pos:$uri").apply()
-        else if (pos > 3000) p.edit().putLong("pos:$uri", pos).apply()
+        lastWatched = uri
+        if (dur > 0 && pos > dur - 5000) {
+            p.edit().remove("pos:$uri")
+                .putStringSet("finished", finished() + uri).apply()
+        } else if (pos > 3000) p.edit().putLong("pos:$uri", pos).apply()
     }
     fun position(uri: String) = p.getLong("pos:$uri", 0)
     fun favorites(): Set<String> = p.getStringSet("favs", emptySet()) ?: emptySet()

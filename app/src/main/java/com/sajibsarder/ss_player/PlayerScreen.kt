@@ -4,7 +4,12 @@ package com.sajibsarder.ss_player
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Typeface
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import android.os.BatteryManager
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
@@ -22,7 +27,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
@@ -80,6 +92,7 @@ fun parseAss(text: String): List<Cue> {
     return out
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayerScreen(
     activity: ComponentActivity,
@@ -96,8 +109,20 @@ fun PlayerScreen(
         if (externalUri != null) listOf(VideoItem(-1, externalUri, externalTitle, "", 0, 0, 0, 0, 0))
         else playlist
     }
+    val delayProcessor = remember { AudioDelayProcessor() }
     val player = remember {
-        ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+        ExoPlayer.Builder(ctx, SSRenderersFactory(ctx, delayProcessor, prefs.decoderMode == "SW"))
+            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+    }
+    var loudness by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    fun applyBoost(percent: Int) {
+        prefs.volumeBoost = percent
+        try {
+            if (percent > 100) {
+                val le = loudness ?: LoudnessEnhancer(player.audioSessionId).also { loudness = it }
+                le.setTargetGain(boostGainMb(percent)); le.enabled = true
+            } else loudness?.enabled = false
+        } catch (_: Exception) {}
     }
     var title by remember { mutableStateOf(items.getOrNull(startIndex)?.title ?: externalTitle) }
     var playing by remember { mutableStateOf(true) }
@@ -117,6 +142,26 @@ fun PlayerScreen(
     var subDelayMs by remember { mutableLongStateOf(0L) }
     var subSize by remember { mutableIntStateOf(18) }
     var error by remember { mutableStateOf("") }
+    var loopMode by remember { mutableStateOf(LoopMode.OFF) }
+    var shuffle by remember { mutableStateOf(false) }
+    var abA by remember { mutableLongStateOf(-1L) }
+    var abB by remember { mutableLongStateOf(-1L) }
+    var showRemaining by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var showLoopMenu by remember { mutableStateOf(false) }
+    var boost by remember { mutableIntStateOf(prefs.volumeBoost) }
+    var audioDelayMs by remember { mutableLongStateOf(0L) }
+    var clockText by remember { mutableStateOf("") }
+    var batteryPct by remember { mutableIntStateOf(-1) }
+    var kidsProgress by remember { mutableIntStateOf(0) }
+    var cues2 by remember { mutableStateOf<List<Cue>>(emptyList()) }
+    var subSpeed by remember { mutableFloatStateOf(1f) }
+    var subColorIdx by remember { mutableIntStateOf(prefs.subColor) }
+    var subBorder by remember { mutableStateOf(prefs.subBorder) }
+    var subFont by remember { mutableStateOf<FontFamily?>(null) }
+    var longPressSpeed by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val subColors = listOf(Color.White, Color.Yellow, Color.Cyan, Color(0xFF86EFAC), Color(0xFFF9A8D4))
     val scope = rememberCoroutineScope()
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVol = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
@@ -125,12 +170,30 @@ fun PlayerScreen(
         if (uri != null) scope.launch {
             try {
                 val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                cues = if (text.contains("[Events]") || text.contains("Dialogue:")) parseAss(text) else parseSrt(text)
+                cues = Subtitles.parse(text, uri.lastPathSegment ?: "")
                 hud = "${cues.size} subtitles"
             } catch (e: Exception) { hud = "Subtitle error: ${e.message}" }
         }
     }
 
+    val subPicker2 = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                cues2 = Subtitles.parse(text, uri.lastPathSegment ?: "")
+                hud = "${cues2.size} subtitles (2nd)"
+            } catch (e: Exception) { hud = "Subtitle error: ${e.message}" }
+        }
+    }
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val f = java.io.File(ctx.cacheDir, "subtitle_font")
+                ctx.contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+                subFont = FontFamily(Typeface.createFromFile(f)); hud = "Subtitle font set"
+            } catch (e: Exception) { hud = "Font error: ${e.message}" }
+        }
+    }
     DisposableEffect(Unit) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
@@ -145,6 +208,7 @@ fun PlayerScreen(
             if (pos > 0) player.seekTo(pos)
         }
         player.playWhenReady = true
+        if (boost > 100) applyBoost(boost)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -158,7 +222,7 @@ fun PlayerScreen(
         onDispose {
             val idx = player.currentMediaItemIndex
             items.getOrNull(idx)?.let { prefs.savePosition(it.uri.toString(), player.currentPosition, player.duration) }
-            player.removeListener(listener); player.release()
+            player.removeListener(listener); try { loudness?.release() } catch (_: Exception) {}; player.release()
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             controller.show(WindowInsetsCompat.Type.systemBars())
             val lp = activity.window.attributes; lp.screenBrightness = -1f; activity.window.attributes = lp
@@ -179,6 +243,15 @@ fun PlayerScreen(
             position = player.currentPosition.coerceAtLeast(0)
             duration = player.duration.coerceAtLeast(0)
             buffered = player.bufferedPosition.coerceAtLeast(0)
+            abRepeatTarget(position, abA, abB)?.let { player.seekTo(it) }
+            if (prefs.clockBattery) {
+                clockText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date())
+                val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val lvl = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                batteryPct = if (lvl >= 0 && scale > 0) lvl * 100 / scale else -1
+            }
             delay(400)
         }
     }
@@ -194,9 +267,49 @@ fun PlayerScreen(
         AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH to "16:9",
         AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT to "4:3"
     )
-    val currentCue = cues.firstOrNull { position + subDelayMs in it.startMs..it.endMs }
+    val subClock = subtitleClockMs(position, subDelayMs, subSpeed)
+    val currentCue = cues.firstOrNull { subClock in it.startMs..it.endMs }
+    val currentCue2 = cues2.firstOrNull { subClock in it.startMs..it.endMs }
+    fun cueStyle(size: Int) = TextStyle(
+        color = subColors[subColorIdx % subColors.size], fontSize = size.sp,
+        fontFamily = subFont ?: FontFamily.Default, textAlign = TextAlign.Center,
+        shadow = if (subBorder) Shadow(Color.Black, Offset(2f, 2f), 4f) else null)
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    LaunchedEffect(Unit) { try { focusRequester.requestFocus() } catch (_: Exception) {} }
+    Box(Modifier.fillMaxSize().background(Color.Black)
+        .focusRequester(focusRequester).focusable()
+        .onKeyEvent { ev ->
+            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+            when (ev.key) {
+                Key.Spacebar, Key.K -> { if (playing) player.pause() else player.play(); true }
+                Key.DirectionRight -> { player.seekForward(); true }
+                Key.DirectionLeft -> { player.seekBack(); true }
+                Key.DirectionUp -> {
+                    val v = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) + 1).coerceAtMost(maxVol)
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0); hud = "🔊 ${v * 100 / maxVol}%"; true }
+                Key.DirectionDown -> {
+                    val v = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) - 1).coerceAtLeast(0)
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0); hud = "🔊 ${v * 100 / maxVol}%"; true }
+                Key.M -> { player.volume = if (player.volume > 0f) 0f else 1f; true }
+                Key.N -> { player.seekToNextMediaItem(); true }
+                Key.P -> { player.seekToPreviousMediaItem(); true }
+                Key.L -> {
+                    loopMode = nextLoopMode(loopMode)
+                    player.repeatMode = when (loopMode) {
+                        LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                        LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                        LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+                    hud = "Loop: ${loopMode.name}"; true }
+                Key.F -> { controls = !controls; true }
+                Key.Plus, Key.Equals -> {
+                    speed = clampSpeed(speed + 0.25f)
+                    player.playbackParameters = PlaybackParameters(speed); hud = speedLabel(speed); true }
+                Key.Minus -> {
+                    speed = clampSpeed(speed - 0.25f)
+                    player.playbackParameters = PlaybackParameters(speed); hud = speedLabel(speed); true }
+                else -> false
+            }
+        }) {
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
@@ -267,19 +380,56 @@ fun PlayerScreen(
                             if (off.x < size.width / 2) { player.seekBack(); hud = "-10s" }
                             else { player.seekForward(); hud = "+10s" }
                         }
+                    },
+                    onLongPress = {
+                        if (!locked) {
+                            longPressSpeed = true
+                            player.playbackParameters = PlaybackParameters(2f); hud = "2x"
+                        }
+                    },
+                    onPress = {
+                        tryAwaitRelease()
+                        if (longPressSpeed) {
+                            longPressSpeed = false
+                            player.playbackParameters = PlaybackParameters(speed); hud = speedLabel(speed)
+                        }
                     }
                 )
             }
             .pointerInput(locked) {
-                detectTransformGestures { _, _, gestureZoom, _ ->
-                    if (!locked) zoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                var speedAccum = 0f
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    if (!locked) {
+                        if (kotlin.math.abs(gestureZoom - 1f) > 0.01f) {
+                            zoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                        } else if (kotlin.math.abs(pan.y) > 2f) {
+                            // Two-finger vertical swipe: playback speed.
+                            speedAccum += -pan.y
+                            if (kotlin.math.abs(speedAccum) > 120f) {
+                                speed = clampSpeed(speed + if (speedAccum > 0) 0.25f else -0.25f)
+                                player.playbackParameters = PlaybackParameters(speed)
+                                hud = speedLabel(speed); speedAccum = 0f
+                            }
+                        }
+                    }
                 }
             }
         )
         if (currentCue != null) {
-            Text(currentCue.text, color = Color.White, fontSize = subSize.sp, textAlign = TextAlign.Center,
+            Text(currentCue.text, style = cueStyle(subSize),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp, start = 24.dp, end = 24.dp)
-                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(6.dp))
+                    .background(Color.Black.copy(alpha = if (subBorder) 0.35f else 0.55f), RoundedCornerShape(6.dp)).padding(6.dp))
+        }
+        if (currentCue2 != null) {
+            Text(currentCue2.text, style = cueStyle((subSize - 2).coerceAtLeast(10)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp, start = 24.dp, end = 24.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(6.dp))
+        }
+        if (prefs.clockBattery && clockText.isNotEmpty()) {
+            Text("$clockText" + if (batteryPct >= 0) "  🔋$batteryPct%" else "",
+                color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 48.dp, end = 16.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp)).padding(6.dp))
         }
         if (hud.isNotEmpty()) {
             Text(hud, color = Color.White, fontSize = 20.sp,
@@ -289,7 +439,22 @@ fun PlayerScreen(
         if (error.isNotEmpty()) {
             Text(error, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.Center).padding(24.dp))
         }
-        if (locked) {
+        if (locked && prefs.lockMode == "KIDS") {
+            // Kids Lock: tap 4 corners clockwise TL -> TR -> BR -> BL to unlock.
+            val shapes = listOf("●", "▲", "■", "★")
+            val aligns = listOf(Alignment.TopStart, Alignment.TopEnd, Alignment.BottomEnd, Alignment.BottomStart)
+            aligns.forEachIndexed { corner, align ->
+                Box(Modifier.align(align).size(84.dp).clickable {
+                    kidsProgress = kidsLockNext(kidsProgress, corner)
+                    if (kidsLockUnlocked(kidsProgress)) { locked = false; kidsProgress = 0; controls = true }
+                }, contentAlignment = Alignment.Center) {
+                    Text(shapes[corner], color = Color.White.copy(alpha = 0.35f), fontSize = 22.sp)
+                }
+            }
+            Text("🔒 ${"●".repeat(kidsProgress)}${"○".repeat(4 - kidsProgress)}",
+                color = Color.White.copy(alpha = 0.6f),
+                modifier = Modifier.align(Alignment.Center))
+        } else if (locked) {
             IconButton(onClick = { locked = false }, modifier = Modifier.align(Alignment.CenterStart).padding(16.dp)) {
                 Icon(Icons.Filled.Lock, "Unlock", tint = Color.White)
             }
@@ -313,8 +478,53 @@ fun PlayerScreen(
                             activity.enterPictureInPictureMode(params)
                         }
                     }) { Icon(Icons.Filled.PictureInPictureAlt, "PiP", tint = Color.White) }
-                    IconButton(onClick = { locked = true; controls = false }) {
+                    IconButton(onClick = { locked = true; controls = false; kidsProgress = 0 }) {
                         Icon(Icons.Filled.LockOpen, "Lock", tint = Color.White)
+                    }
+                    Box {
+                        IconButton(onClick = { showMore = true }) {
+                            Icon(Icons.Filled.MoreVert, "More", tint = Color.White)
+                        }
+                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            DropdownMenuItem(text = { Text("Loop: ${loopMode.name}") }, onClick = {
+                                loopMode = nextLoopMode(loopMode)
+                                player.repeatMode = when (loopMode) {
+                                    LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                                    LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                                    LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+                                hud = "Loop: ${loopMode.name}" })
+                            DropdownMenuItem(text = { Text("Shuffle: ${if (shuffle) "On" else "Off"}") }, onClick = {
+                                shuffle = !shuffle; player.shuffleModeEnabled = shuffle
+                                hud = "Shuffle ${if (shuffle) "On" else "Off"}" })
+                            DropdownMenuItem(text = { Text(when {
+                                abA < 0 -> "A-B repeat: set A"
+                                abB < 0 -> "A-B repeat: set B"
+                                else -> "A-B repeat: clear (${formatDuration(abA)}-${formatDuration(abB)})" }) },
+                                onClick = {
+                                    when {
+                                        abA < 0 -> { abA = position; hud = "A = ${formatDuration(abA)}" }
+                                        abB < 0 -> { abB = position; hud = "A-B ${formatDuration(abA)}-${formatDuration(abB)}" }
+                                        else -> { abA = -1; abB = -1; hud = "A-B off" }
+                                    }; showMore = false })
+                            DropdownMenuItem(text = { Text("Decoder: ${prefs.decoderMode} (next playback)") }, onClick = {
+                                prefs.decoderMode = if (prefs.decoderMode == "HW") "SW" else "HW"
+                                hud = "Decoder ${prefs.decoderMode} — reopen video"; showMore = false })
+                            DropdownMenuItem(text = { Text("Volume boost: $boost%") }, onClick = {
+                                boost = if (boost >= 200) 100 else boost + 25
+                                applyBoost(boost); hud = "Boost $boost%" })
+                            DropdownMenuItem(text = { Text("Audio delay: ${audioDelayMs}ms") }, onClick = {
+                                audioDelayMs = when {
+                                    audioDelayMs >= 2000 -> -2000
+                                    else -> audioDelayMs + 250 }
+                                delayProcessor.delayMs = audioDelayMs
+                                player.seekTo(player.currentPosition)
+                                hud = "Audio delay ${audioDelayMs}ms" })
+                            DropdownMenuItem(text = { Text("Clock & battery: ${if (prefs.clockBattery) "On" else "Off"}") },
+                                onClick = { prefs.clockBattery = !prefs.clockBattery; showMore = false })
+                            DropdownMenuItem(text = { Text("Lock mode: ${prefs.lockMode}") }, onClick = {
+                                prefs.lockMode = if (prefs.lockMode == "KIDS") "NORMAL" else "KIDS"
+                                hud = "Lock: ${prefs.lockMode}" })
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -326,19 +536,48 @@ fun PlayerScreen(
                     IconButton(onClick = { player.seekBack() }) {
                         Icon(Icons.Filled.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(40.dp))
                     }
-                    IconButton(onClick = { if (playing) player.pause() else player.play() }) {
+                    Box(Modifier.combinedClickable(
+                        onClick = { if (playing) player.pause() else player.play() },
+                        onLongClick = {
+                            prefs.backgroundAudio = true
+                            hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
+                            player.play(); activity.moveTaskToBack(true)
+                        })) {
                         Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            "Play/Pause", tint = Color.White, modifier = Modifier.size(64.dp))
+                            "Play/Pause (long-press: background play)", tint = Color.White,
+                            modifier = Modifier.size(64.dp).padding(4.dp))
                     }
                     IconButton(onClick = { player.seekForward() }) {
                         Icon(Icons.Filled.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(40.dp))
                     }
-                    IconButton(onClick = { player.seekToNextMediaItem() }) {
-                        Icon(Icons.Filled.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(36.dp))
+                    Box {
+                        Box(Modifier.combinedClickable(
+                            onClick = { player.seekToNextMediaItem() },
+                            onLongClick = { showLoopMenu = true })) {
+                            Icon(Icons.Filled.SkipNext, "Next (long-press: loop/shuffle)",
+                                tint = Color.White, modifier = Modifier.size(44.dp).padding(4.dp))
+                        }
+                        DropdownMenu(expanded = showLoopMenu, onDismissRequest = { showLoopMenu = false }) {
+                            LoopMode.values().forEach { m ->
+                                DropdownMenuItem(text = { Text("Loop ${m.name}" + if (m == loopMode) " ✓" else "") },
+                                    onClick = {
+                                        loopMode = m
+                                        player.repeatMode = when (m) {
+                                            LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                                            LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                                            LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+                                        showLoopMenu = false })
+                            }
+                            DropdownMenuItem(text = { Text("Shuffle " + if (shuffle) "✓" else "") }, onClick = {
+                                shuffle = !shuffle; player.shuffleModeEnabled = shuffle; showLoopMenu = false })
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatDuration(position), color = Color.White, fontSize = 12.sp)
+                    Text(if (showRemaining && duration > 0) "-" + formatDuration(duration - position)
+                        else formatDuration(position),
+                        color = Color.White, fontSize = 12.sp,
+                        modifier = Modifier.clickable { showRemaining = !showRemaining })
                     Box(Modifier.weight(1f)) {
                         if (duration > 0) {
                             LinearProgressIndicator(
@@ -380,10 +619,18 @@ fun PlayerScreen(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     TextButton(onClick = { subPicker.launch(arrayOf("*/*")); showSubs = false }) {
-                        Text(tr(bn, "Open external .srt/.ass…", "বাইরের .srt/.ass খুলুন…"))
+                        Text(tr(bn, "Open external subtitle…", "বাইরের সাবটাইটেল খুলুন…"))
                     }
+                    Text(tr(bn, "Formats: srt, ass, vtt, smi, sub, mpl2, pjs, txt",
+                        "ফরম্যাট: srt, ass, vtt, smi, sub, mpl2, pjs, txt"), fontSize = 11.sp)
                     if (cues.isNotEmpty()) TextButton(onClick = { cues = emptyList() }) {
                         Text(tr(bn, "Turn off external subtitles", "বাইরের সাবটাইটেল বন্ধ"))
+                    }
+                    TextButton(onClick = { subPicker2.launch(arrayOf("*/*")); showSubs = false }) {
+                        Text(tr(bn, "Open 2nd subtitle (multi)…", "২য় সাবটাইটেল (multi)…"))
+                    }
+                    if (cues2.isNotEmpty()) TextButton(onClick = { cues2 = emptyList() }) {
+                        Text(tr(bn, "Turn off 2nd subtitle", "২য় সাবটাইটেল বন্ধ"))
                     }
                     Text("Delay: ${subDelayMs}ms")
                     Row {
@@ -394,6 +641,26 @@ fun PlayerScreen(
                     Text("Text size: $subSize")
                     Slider(value = subSize.toFloat(), onValueChange = { subSize = it.toInt() },
                         valueRange = 12f..32f)
+                    Text("Subtitle speed: ${speedLabel(subSpeed)}")
+                    Slider(value = subSpeed, onValueChange = { subSpeed = it }, valueRange = 0.5f..2f)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Color: ")
+                        subColors.forEachIndexed { i, c ->
+                            Box(Modifier.size(28.dp).padding(2.dp)
+                                .background(c, RoundedCornerShape(14.dp))
+                                .border(if (i == subColorIdx) 2.dp else 0.dp, Color.Gray, RoundedCornerShape(14.dp))
+                                .clickable { subColorIdx = i; prefs.subColor = i })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(bn, "Border/shadow", "বর্ডার/শ্যাডো"), Modifier.weight(1f))
+                        Switch(checked = subBorder, onCheckedChange = { subBorder = it; prefs.subBorder = it })
+                    }
+                    TextButton(onClick = {
+                        fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "*/*"))
+                        showSubs = false }) {
+                        Text(tr(bn, "Subtitle font (TTF/OTF)…", "সাবটাইটেল ফন্ট (TTF/OTF)…"))
+                    }
                     Divider()
                     TrackList(player, C.TRACK_TYPE_TEXT)
                 }

@@ -3,7 +3,7 @@ package com.sajibsarder.ss_player
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-const val APP_VERSION = "1.0.0"
+const val APP_VERSION = "1.1.0"
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -50,3 +50,38 @@ fun resolutionBadge(w: Int, h: Int): String {
 fun clampSpeed(s: Float) = s.coerceIn(0.25f, 4f)
 fun speedLabel(s: Float): String =
     if (abs(s - s.toInt()) < 0.01f) "${s.toInt()}x" else "${"%.2f".format(s).trimEnd('0').trimEnd('.')}x"
+
+enum class LoopMode { OFF, ONE, ALL }
+fun nextLoopMode(m: LoopMode) = when (m) { LoopMode.OFF -> LoopMode.ONE; LoopMode.ONE -> LoopMode.ALL; LoopMode.ALL -> LoopMode.OFF }
+
+/** A-B repeat: returns seek target when position passes B, else null. */
+fun abRepeatTarget(positionMs: Long, aMs: Long, bMs: Long): Long? =
+    if (aMs >= 0 && bMs > aMs && positionMs >= bMs) aMs else null
+
+/** Kids Lock: corners tapped clockwise TL(0) -> TR(1) -> BR(2) -> BL(3). */
+fun kidsLockNext(progress: Int, corner: Int): Int = when {
+    progress == 0 && corner == 0 -> 1
+    corner == progress -> progress + 1
+    corner == 0 -> 1
+    else -> 0
+}
+fun kidsLockUnlocked(progress: Int) = progress >= 4
+
+fun isNewVideo(dateModifiedSec: Long, nowMs: Long, watched: Boolean): Boolean =
+    !watched && dateModifiedSec > 0 && nowMs - dateModifiedSec * 1000 < 7L * 24 * 3600_000
+
+fun watchedFraction(positionMs: Long, durationMs: Long): Float =
+    if (durationMs <= 0) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
+fun isNetworkStreamUrl(url: String): Boolean {
+    val u = url.trim().lowercase()
+    return (u.startsWith("http://") || u.startsWith("https://")) && u.length > 10
+}
+fun streamTitleFromUrl(url: String): String =
+    url.trim().substringBefore('?').substringAfterLast('/').ifBlank { "Network stream" }
+
+/** Volume boost percent (100..200) -> LoudnessEnhancer gain in millibels. */
+fun boostGainMb(percent: Int): Int =
+    ((percent.coerceIn(100, 200) - 100) * 6) // +100% ~= +600 mB
+
+val THEME_NAMES = listOf("Ocean Glass", "Violet Glass", "Teal Glass", "Sunset Glass", "Light Glass")

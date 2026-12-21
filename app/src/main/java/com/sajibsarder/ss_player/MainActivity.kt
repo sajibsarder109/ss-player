@@ -8,7 +8,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.ContentValues
 import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,10 +42,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        handleIntent(intent)
         val prefs = Prefs(this)
+        handleIntent(intent, prefs)
         setContent {
-            SSTheme {
+            var themeIdx by remember { mutableIntStateOf(prefs.theme) }
+            SSTheme(themeIdx) {
                 var playing by remember { mutableStateOf<Triple<List<VideoItem>, Int, Uri?>?>(null) }
                 LaunchedEffect(intentUri) {
                     intentUri?.let { playing = Triple(emptyList(), 0, it) }
@@ -54,13 +57,16 @@ class MainActivity : ComponentActivity() {
                         playing = null; intentUri = null
                     }
                 } else {
-                    HomeScreen(prefs) { list, idx -> playing = Triple(list, idx, null) }
+                    HomeScreen(prefs, themeIdx, { themeIdx = it; prefs.theme = it },
+                        onPlay = { list, idx -> playing = Triple(list, idx, null) },
+                        onPlayUrl = { uri, title ->
+                            intentTitle = title; playing = Triple(emptyList(), 0, uri) })
                 }
             }
         }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleIntent(intent) }
-    private fun handleIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleIntent(intent, Prefs(this)) }
+    private fun handleIntent(intent: Intent?, prefs: Prefs) {
         if (intent == null) return
         val uri: Uri? = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
@@ -69,46 +75,69 @@ class MainActivity : ComponentActivity() {
                 else intent.getParcelableExtra(Intent.EXTRA_STREAM)
             else -> null
         }
-        if (uri != null) {
+        if (uri != null && (uri.scheme !in listOf("http", "https") || prefs.linkHandling)) {
             intentUri = uri
             intentTitle = uri.lastPathSegment?.substringAfterLast('/') ?: "Video"
         }
     }
 }
 
+data class GlassPalette(val gradient: List<Color>, val blobA: Color, val blobB: Color,
+    val ink: Color, val light: Boolean, val nav: Color)
+val GLASS_PALETTES = listOf(
+    GlassPalette(listOf(Color(0xFF0B1026), Color(0xFF1B2A6B), Color(0xFF0E3A4D)),
+        Color(0xFF38BDF8), Color(0xFFA78BFA), Color.White, false, Color(0xFF101736)),
+    GlassPalette(listOf(Color(0xFF1E1033), Color(0xFF4C1D95), Color(0xFF831843)),
+        Color(0xFFC084FC), Color(0xFFF472B6), Color.White, false, Color(0xFF2A1548)),
+    GlassPalette(listOf(Color(0xFF04211F), Color(0xFF0F766E), Color(0xFF164E63)),
+        Color(0xFF2DD4BF), Color(0xFF38BDF8), Color.White, false, Color(0xFF07332F)),
+    GlassPalette(listOf(Color(0xFF2A1205), Color(0xFF9A3412), Color(0xFF713F12)),
+        Color(0xFFFB923C), Color(0xFFFACC15), Color.White, false, Color(0xFF3A1C08)),
+    GlassPalette(listOf(Color(0xFFE0F2FE), Color(0xFFEDE9FE), Color(0xFFCCFBF1)),
+        Color(0xFF7DD3FC), Color(0xFFC4B5FD), Color(0xFF172554), true, Color(0xFFF1F5F9))
+)
+fun palette(themeIdx: Int) = GLASS_PALETTES[themeIdx.coerceIn(0, GLASS_PALETTES.lastIndex)]
+
 @Composable
-fun SSTheme(content: @Composable () -> Unit) {
+fun SSTheme(themeIdx: Int = 0, content: @Composable () -> Unit) {
+    val pal = palette(themeIdx)
     MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFF7DD3FC), background = Color(0xFF0B1026),
-            surface = Color(0xFF141B3D), onBackground = Color.White, onSurface = Color.White
-        ), content = content)
+        colorScheme = if (pal.light) lightColorScheme(
+            primary = Color(0xFF0369A1), background = pal.gradient[0],
+            surface = Color.White, onBackground = pal.ink, onSurface = pal.ink)
+        else darkColorScheme(
+            primary = Color(0xFF7DD3FC), background = pal.gradient[0],
+            surface = pal.nav, onBackground = pal.ink, onSurface = pal.ink),
+        content = content)
 }
 
 @Composable
-fun GlassBackground(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().background(
-        Brush.verticalGradient(listOf(Color(0xFF0B1026), Color(0xFF1B2A6B), Color(0xFF0E3A4D))))) {
+fun GlassBackground(themeIdx: Int = 0, content: @Composable () -> Unit) {
+    val pal = palette(themeIdx)
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(pal.gradient))) {
         Box(Modifier.size(320.dp).offset(x = (-80).dp, y = (-60).dp)
-            .background(Color(0xFF38BDF8).copy(alpha = 0.18f), RoundedCornerShape(160.dp)))
+            .background(pal.blobA.copy(alpha = 0.18f), RoundedCornerShape(160.dp)))
         Box(Modifier.size(280.dp).align(Alignment.BottomEnd).offset(x = 80.dp, y = 60.dp)
-            .background(Color(0xFFA78BFA).copy(alpha = 0.16f), RoundedCornerShape(140.dp)))
+            .background(pal.blobB.copy(alpha = 0.16f), RoundedCornerShape(140.dp)))
         content()
     }
 }
 
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun GlassCard(modifier: Modifier = Modifier, light: Boolean = false, content: @Composable () -> Unit) {
+    val base = if (light) Color.White else Color.White
     Box(modifier.clip(RoundedCornerShape(18.dp))
-        .background(Color.White.copy(alpha = 0.08f))
-        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
+        .background(base.copy(alpha = if (light) 0.45f else 0.08f))
+        .border(1.dp, (if (light) Color.Black else Color.White).copy(alpha = 0.18f), RoundedCornerShape(18.dp))
         .padding(12.dp)) { content() }
 }
 
 enum class Tab { FOLDERS, VIDEOS, RECENT, FAVORITES, SETTINGS }
 
 @Composable
-fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
+fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
+    onPlay: (List<VideoItem>, Int) -> Unit, onPlayUrl: (Uri, String) -> Unit) {
+    val pal = palette(themeIdx); val ink = pal.ink
     val ctx = LocalContext.current
     val bn = prefs.bengali
     var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -121,6 +150,14 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateMsg by remember { mutableStateOf("") }
     var downloadPct by remember { mutableIntStateOf(-1) }
+    var showNetwork by remember { mutableStateOf(false) }
+    var networkUrl by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var fileMsg by remember { mutableStateOf("") }
+    val writeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()) { scope.launch { refresh() } }
     val scope = rememberCoroutineScope()
 
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
@@ -151,10 +188,10 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
         }
     }
 
-    GlassBackground {
+    GlassBackground(themeIdx) {
         Scaffold(containerColor = Color.Transparent,
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF101736).copy(alpha = 0.92f)) {
+                NavigationBar(containerColor = pal.nav.copy(alpha = 0.92f)) {
                     listOf(
                         Tab.FOLDERS to (Icons.Filled.Folder to tr(bn, "Folders", "ফোল্ডার")),
                         Tab.VIDEOS to (Icons.Filled.Movie to tr(bn, "Videos", "ভিডিও")),
@@ -169,14 +206,17 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
             }) { pad ->
             Column(Modifier.padding(pad).fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("SS Player", fontSize = 26.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    Text("SS Player", fontSize = 26.sp, color = ink, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { showNetwork = true }) {
+                        Icon(Icons.Filled.Link, "Network stream", tint = ink)
+                    }
                     IconButton(onClick = { scope.launch { refresh() } }) {
-                        Icon(Icons.Filled.Refresh, "Refresh", tint = Color.White)
+                        Icon(Icons.Filled.Refresh, "Refresh", tint = ink)
                     }
                     var sortMenu by remember { mutableStateOf(false) }
                     Box {
                         IconButton(onClick = { sortMenu = true }) {
-                            Icon(Icons.Filled.Sort, "Sort", tint = Color.White)
+                            Icon(Icons.Filled.Sort, "Sort", tint = ink)
                         }
                         DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                             SortMode.values().forEach { s ->
@@ -197,14 +237,14 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
                 when {
                     !granted -> Column(Modifier.padding(24.dp)) {
                         Text(tr(bn, "Allow video access to show your library.",
-                            "লাইব্রেরি দেখাতে ভিডিও অ্যাক্সেস দিন।"), color = Color.White)
+                            "লাইব্রেরি দেখাতে ভিডিও অ্যাক্সেস দিন।"), color = ink)
                         Spacer(Modifier.height(12.dp))
                         Button(onClick = { permLauncher.launch(permission) }) {
                             Text(tr(bn, "Allow", "অনুমতি দিন"))
                         }
                     }
                     loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-                    tab == Tab.SETTINGS -> SettingsTab(prefs,
+                    tab == Tab.SETTINGS -> SettingsTab(prefs, themeIdx, onThemeChange,
                         onCheckUpdate = {
                             scope.launch {
                                 updateMsg = tr(bn, "Checking…", "চেক হচ্ছে…")
@@ -220,16 +260,16 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
                         LazyColumn(Modifier.padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(folders) { (name, list) ->
-                                GlassCard(Modifier.fillMaxWidth().clickable { folder = name }) {
+                                GlassCard(Modifier.fillMaxWidth().clickable { folder = name }, light = pal.light) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Filled.Folder, null, tint = Color(0xFF7DD3FC),
                                             modifier = Modifier.size(40.dp))
                                         Spacer(Modifier.width(12.dp))
                                         Column {
-                                            Text(name, color = Color.White, maxLines = 1,
+                                            Text(name, color = ink, maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis)
                                             Text("${list.size} ${tr(bn,"videos","ভিডিও")}",
-                                                color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                                                color = ink.copy(alpha = 0.7f), fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -248,21 +288,28 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
                         if (folder != null) {
                             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = { folder = null }) {
-                                    Icon(Icons.Filled.ArrowBack, "Back", tint = Color.White)
+                                    Icon(Icons.Filled.ArrowBack, "Back", tint = ink)
                                 }
-                                Text(folder!!, color = Color.White)
+                                Text(folder!!, color = ink)
                             }
                         }
                         if (list.isEmpty()) {
                             Text(tr(bn, "No videos found.", "কোনো ভিডিও পাওয়া যায়নি।"),
-                                color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(24.dp))
+                                color = ink.copy(alpha = 0.8f), modifier = Modifier.padding(24.dp))
                         }
                         LazyColumn(Modifier.padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(list) { idx, v ->
-                                VideoRow(v, favs.contains(v.uri.toString()),
+                                VideoRow(v, favs.contains(v.uri.toString()), ink, pal.light,
+                                    isNew = isNewVideo(v.dateModified, System.currentTimeMillis(),
+                                        prefs.watchedUris().contains(v.uri.toString())),
+                                    finished = prefs.finished().contains(v.uri.toString()),
+                                    lastWatched = prefs.lastWatched == v.uri.toString(),
+                                    progress = watchedFraction(prefs.position(v.uri.toString()), v.durationMs),
                                     onClick = { onPlay(list, idx) },
-                                    onFav = { prefs.toggleFavorite(v.uri.toString()); favs = prefs.favorites() })
+                                    onFav = { prefs.toggleFavorite(v.uri.toString()); favs = prefs.favorites() },
+                                    onRename = { renameTarget = v; renameText = v.title },
+                                    onDelete = { deleteTarget = v })
                             }
                             item { Spacer(Modifier.height(16.dp)) }
                         }
@@ -272,6 +319,84 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
         }
     }
 
+    if (fileMsg.isNotBlank()) {
+        Text(fileMsg, color = ink, modifier = Modifier.padding(16.dp))
+    }
+    if (showNetwork) {
+        AlertDialog(onDismissRequest = { showNetwork = false },
+            title = { Text(tr(bn, "Network stream", "নেটওয়ার্ক স্ট্রিম")) },
+            text = {
+                Column {
+                    OutlinedTextField(value = networkUrl, onValueChange = { networkUrl = it },
+                        placeholder = { Text("https://…/video.m3u8") }, singleLine = false)
+                    Text(tr(bn, "HTTP/HTTPS MP4, HLS (.m3u8) and DASH (.mpd) links.",
+                        "HTTP/HTTPS MP4, HLS (.m3u8), DASH (.mpd) লিংক।"), fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                Button(enabled = isNetworkStreamUrl(networkUrl), onClick = {
+                    val u = networkUrl.trim(); showNetwork = false
+                    onPlayUrl(Uri.parse(u), streamTitleFromUrl(u))
+                }) { Text(tr(bn, "Play", "চালান")) }
+            },
+            dismissButton = { TextButton(onClick = { showNetwork = false }) { Text(tr(bn, "Cancel", "বাতিল")) } })
+    }
+    renameTarget?.let { v ->
+        AlertDialog(onDismissRequest = { renameTarget = null },
+            title = { Text(tr(bn, "Rename", "নাম বদলান")) },
+            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
+            confirmButton = {
+                Button(enabled = renameText.isNotBlank(), onClick = {
+                    val name = renameText.trim()
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            try {
+                                val cv = ContentValues().apply {
+                                    put(MediaStore.Video.Media.DISPLAY_NAME, name) }
+                                ctx.contentResolver.update(v.uri, cv, null, null) > 0
+                            } catch (_: Exception) { false }
+                        }
+                        if (ok) { fileMsg = tr(bn, "Renamed.", "নাম বদল হয়েছে।"); refresh() }
+                        else if (Build.VERSION.SDK_INT >= 30) {
+                            try {
+                                val pi = MediaStore.createWriteRequest(ctx.contentResolver, listOf(v.uri))
+                                writeLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                fileMsg = tr(bn, "Allow access, then rename again.",
+                                    "অনুমতি দিয়ে আবার rename করুন।")
+                            } catch (e: Exception) { fileMsg = "Rename failed: ${e.message}" }
+                        } else fileMsg = tr(bn, "Rename failed.", "Rename হয়নি।")
+                    }
+                    renameTarget = null
+                }) { Text(tr(bn, "Rename", "নাম বদলান")) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(tr(bn, "Cancel", "বাতিল")) } })
+    }
+    deleteTarget?.let { v ->
+        AlertDialog(onDismissRequest = { deleteTarget = null },
+            title = { Text(tr(bn, "Delete video?", "ভিডিও মুছবেন?")) },
+            text = { Text(v.title) },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            try {
+                                val pi = MediaStore.createDeleteRequest(ctx.contentResolver, listOf(v.uri))
+                                writeLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                            } catch (e: Exception) { fileMsg = "Delete failed: ${e.message}" }
+                        } else {
+                            val ok = withContext(Dispatchers.IO) {
+                                try { ctx.contentResolver.delete(v.uri, null, null) > 0 }
+                                catch (_: Exception) { false } }
+                            fileMsg = if (ok) tr(bn, "Deleted.", "মুছে গেছে।")
+                                else tr(bn, "Delete failed.", "মোছা যায়নি।")
+                            refresh()
+                        }
+                    }
+                    deleteTarget = null
+                }) { Text(tr(bn, "Delete", "মুছুন")) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(tr(bn, "Cancel", "বাতিল")) } })
+    }
     update?.let { u ->
         AlertDialog(onDismissRequest = { update = null },
             title = { Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}") },
@@ -305,7 +430,9 @@ fun HomeScreen(prefs: Prefs, onPlay: (List<VideoItem>, Int) -> Unit) {
 }
 
 @Composable
-fun VideoRow(v: VideoItem, fav: Boolean, onClick: () -> Unit, onFav: () -> Unit) {
+fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
+    isNew: Boolean, finished: Boolean, lastWatched: Boolean, progress: Float,
+    onClick: () -> Unit, onFav: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     var thumb by remember(v.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(v.id) {
@@ -318,13 +445,13 @@ fun VideoRow(v: VideoItem, fav: Boolean, onClick: () -> Unit, onFav: () -> Unit)
             } catch (_: Exception) { null }
         }
     }
-    GlassCard(Modifier.fillMaxWidth().clickable { onClick() }) {
+    GlassCard(Modifier.fillMaxWidth().clickable { onClick() }, light = light) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(width = 104.dp, height = 62.dp).clip(RoundedCornerShape(10.dp))
                 .background(Color.Black.copy(alpha = 0.4f))) {
                 thumb?.let {
                     Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                } ?: Icon(Icons.Filled.Movie, null, tint = Color.White,
+                } ?: Icon(Icons.Filled.Movie, null, tint = ink,
                     modifier = Modifier.align(Alignment.Center))
                 Text(formatDuration(v.durationMs), color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.align(Alignment.BottomEnd)
@@ -333,29 +460,64 @@ fun VideoRow(v: VideoItem, fav: Boolean, onClick: () -> Unit, onFav: () -> Unit)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(v.title, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(v.title,
+                        color = when {
+                            finished -> ink.copy(alpha = 0.55f)
+                            lastWatched -> Color(0xFF38BDF8)
+                            else -> ink },
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (isNew) Text("NEW", color = Color.White, fontSize = 9.sp,
+                        modifier = Modifier.background(Color(0xFFDC2626), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp))
+                    if (finished) Icon(Icons.Filled.CheckCircle, "Finished",
+                        tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                }
                 Text(listOf(resolutionBadge(v.width, v.height), formatBytes(v.sizeBytes), v.folder)
                     .filter { it.isNotBlank() }.joinToString(" • "),
-                    color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
+                    color = ink.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
+                if (progress > 0f && !finished) {
+                    LinearProgressIndicator(progress = { progress },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
             }
             IconButton(onClick = onFav) {
                 Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
-                    tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.7f))
+                    tint = if (fav) Color(0xFFF472B6) else ink.copy(alpha = 0.7f))
+            }
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Filled.MoreVert, "More", tint = ink.copy(alpha = 0.8f))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Rename") },
+                        onClick = { menu = false; onRename() })
+                    DropdownMenuItem(text = { Text("Delete") },
+                        onClick = { menu = false; onDelete() })
+                }
             }
         }
     }
 }
 
 @Composable
-fun SettingsTab(prefs: Prefs, onCheckUpdate: () -> Unit, updateMsg: String) {
+fun SettingsTab(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
+    onCheckUpdate: () -> Unit, updateMsg: String) {
+    val ink = palette(themeIdx).ink
     val bn = prefs.bengali
     var gestures by remember { mutableStateOf(prefs.gestures) }
     var resume by remember { mutableStateOf(prefs.resume) }
     var bg by remember { mutableStateOf(prefs.backgroundAudio) }
     var bengali by remember { mutableStateOf(prefs.bengali) }
+    var clockBat by remember { mutableStateOf(prefs.clockBattery) }
+    var decoder by remember { mutableStateOf(prefs.decoderMode) }
+    var boost by remember { mutableIntStateOf(prefs.volumeBoost) }
+    var lockMode by remember { mutableStateOf(prefs.lockMode) }
+    var links by remember { mutableStateOf(prefs.linkHandling) }
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            GlassCard(Modifier.fillMaxWidth()) {
+            GlassCard(Modifier.fillMaxWidth(), light = palette(themeIdx).light) {
                 Column {
                     SettingSwitch(tr(bn, "Gestures (brightness/volume/seek)", "জেসচার (ব্রাইটনেস/ভলিউম/সিক)"),
                         gestures) { gestures = it; prefs.gestures = it }
@@ -364,13 +526,52 @@ fun SettingsTab(prefs: Prefs, onCheckUpdate: () -> Unit, updateMsg: String) {
                     SettingSwitch(tr(bn, "Background audio play", "ব্যাকগ্রাউন্ড অডিও"),
                         bg) { bg = it; prefs.backgroundAudio = it }
                     SettingSwitch("বাংলা (Bengali)", bengali) { bengali = it; prefs.bengali = it }
+                    SettingSwitch(tr(bn, "Show clock & battery in player", "প্লেয়ারে ঘড়ি ও ব্যাটারি"),
+                        clockBat) { clockBat = it; prefs.clockBattery = it }
+                    SettingSwitch(tr(bn, "Open network links with SS Player", "নেটওয়ার্ক লিংক SS Player এ খুলুন"),
+                        links) { links = it; prefs.linkHandling = it }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(bn, "Theme (Liquid Glass)", "থিম (Liquid Glass)"), color = ink)
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        THEME_NAMES.forEachIndexed { i, name ->
+                            FilterChip(selected = themeIdx == i, onClick = { onThemeChange(i) },
+                                label = { Text(name, fontSize = 11.sp) },
+                                modifier = Modifier.padding(end = 6.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(bn, "Decoder", "ডিকোডার"), color = ink)
+                    Row {
+                        FilterChip(selected = decoder == "HW", onClick = {
+                            decoder = "HW"; prefs.decoderMode = "HW" },
+                            label = { Text("HW") }, modifier = Modifier.padding(end = 6.dp))
+                        FilterChip(selected = decoder == "SW", onClick = {
+                            decoder = "SW"; prefs.decoderMode = "SW" },
+                            label = { Text("SW (prefer software)") })
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(bn, "Lock mode", "লক মোড"), color = ink)
+                    Row {
+                        FilterChip(selected = lockMode == "NORMAL", onClick = {
+                            lockMode = "NORMAL"; prefs.lockMode = "NORMAL" },
+                            label = { Text(tr(bn, "Normal", "সাধারণ")) },
+                            modifier = Modifier.padding(end = 6.dp))
+                        FilterChip(selected = lockMode == "KIDS", onClick = {
+                            lockMode = "KIDS"; prefs.lockMode = "KIDS" },
+                            label = { Text(tr(bn, "Kids Lock", "কিডস লক")) })
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(bn, "Volume boost", "ভলিউম বুস্ট") + ": $boost%", color = ink)
+                    Slider(value = boost.toFloat(), onValueChange = {
+                        boost = (it / 25).toInt() * 25; prefs.volumeBoost = boost },
+                        valueRange = 100f..200f)
                 }
             }
         }
         item {
-            GlassCard(Modifier.fillMaxWidth()) {
+            GlassCard(Modifier.fillMaxWidth(), light = palette(themeIdx).light) {
                 Column {
-                    Text("SS Player v$APP_VERSION", color = Color.White)
+                    Text("SS Player v$APP_VERSION", color = ink)
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = onCheckUpdate) {
                         Icon(Icons.Filled.SystemUpdate, null); Spacer(Modifier.width(8.dp))
@@ -378,7 +579,7 @@ fun SettingsTab(prefs: Prefs, onCheckUpdate: () -> Unit, updateMsg: String) {
                     }
                     if (updateMsg.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(updateMsg, color = Color.White.copy(alpha = 0.85f))
+                        Text(updateMsg, color = ink.copy(alpha = 0.85f))
                     }
                 }
             }
@@ -389,7 +590,7 @@ fun SettingsTab(prefs: Prefs, onCheckUpdate: () -> Unit, updateMsg: String) {
 @Composable
 fun SettingSwitch(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Color.White, modifier = Modifier.weight(1f))
+        Text(label, modifier = Modifier.weight(1f))
         Switch(checked = value, onCheckedChange = onChange)
     }
 }
