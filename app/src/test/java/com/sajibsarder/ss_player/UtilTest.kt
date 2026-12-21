@@ -58,4 +58,32 @@ class UtilTest {
         assertEquals(2, viewer.size); assertEquals(4000L, viewer[0].endMs)
         assertEquals(2200L, subtitleClockMs(1000, 100, 2f))
     }
+
+    @Test fun fallbackChain() {
+        assertEquals(FallbackStep.DISABLE_DELAY_BOOST, nextFallbackStep(0))
+        assertEquals(FallbackStep.OPPOSITE_DECODER, nextFallbackStep(1))
+        assertEquals(FallbackStep.DISABLE_AUDIO, nextFallbackStep(2))
+        assertEquals(FallbackStep.GIVE_UP, nextFallbackStep(3))
+        assertEquals(FallbackStep.GIVE_UP, nextFallbackStep(9))
+        assertTrue(fallbackNote(FallbackStep.OPPOSITE_DECODER).contains("decoder"))
+    }
+    @Test fun errorFormatting() {
+        val msg = formatPlaybackError("ERROR_CODE_DECODER_INIT_FAILED",
+            "androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException",
+            "Decoder init failed: c2.qti.avc.decoder", "Decoder init failed")
+        assertTrue(msg.startsWith("MediaCodecDecoderException: Decoder init failed"))
+        assertTrue(msg.contains("ERROR_CODE_DECODER_INIT_FAILED"))
+        assertEquals("Unexpected runtime error",
+            formatPlaybackError(null, null, null, "Unexpected runtime error"))
+        assertEquals("Playback error", formatPlaybackError(null, null, null, null))
+    }
+    @Test fun audioDelayBytesAligned() {
+        assertEquals(0, audioDelayBytes(0, 44100, 2))
+        assertEquals(0, audioDelayBytes(500, 0, 2))
+        // 250ms @48kHz stereo PCM16 = 12000 frames * 4 bytes
+        assertEquals(48000, audioDelayBytes(250, 48000, 2))
+        assertEquals(48000, audioDelayBytes(-250, 48000, 2))
+        // frame alignment: always multiple of frame size
+        assertEquals(0, audioDelayBytes(333, 44100, 2) % 4)
+    }
 }
