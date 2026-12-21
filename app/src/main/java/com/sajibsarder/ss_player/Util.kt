@@ -3,7 +3,7 @@ package com.sajibsarder.ss_player
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-const val APP_VERSION = "1.1.0"
+const val APP_VERSION = "1.1.1"
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -85,3 +85,40 @@ fun boostGainMb(percent: Int): Int =
     ((percent.coerceIn(100, 200) - 100) * 6) // +100% ~= +600 mB
 
 val THEME_NAMES = listOf("Ocean Glass", "Violet Glass", "Teal Glass", "Sunset Glass", "Light Glass")
+
+/** Frame-aligned PCM16 byte count for an audio delay offset. */
+fun audioDelayBytes(delayMs: Long, sampleRate: Int, channelCount: Int): Int {
+    if (delayMs == 0L || sampleRate <= 0 || channelCount <= 0) return 0
+    val frames = kotlin.math.abs(delayMs) * sampleRate / 1000
+    return (frames * channelCount * 2).toInt()
+}
+
+enum class FallbackStep { DISABLE_DELAY_BOOST, OPPOSITE_DECODER, DISABLE_AUDIO, GIVE_UP }
+
+/** Bounded playback-error fallback chain: each step tried at most once. */
+fun nextFallbackStep(stage: Int): FallbackStep = when (stage) {
+    0 -> FallbackStep.DISABLE_DELAY_BOOST
+    1 -> FallbackStep.OPPOSITE_DECODER
+    2 -> FallbackStep.DISABLE_AUDIO
+    else -> FallbackStep.GIVE_UP
+}
+
+fun fallbackNote(step: FallbackStep): String = when (step) {
+    FallbackStep.DISABLE_DELAY_BOOST -> "Retrying without audio delay/boost…"
+    FallbackStep.OPPOSITE_DECODER -> "Retrying with other decoder…"
+    FallbackStep.DISABLE_AUDIO -> "Retrying without audio track…"
+    FallbackStep.GIVE_UP -> ""
+}
+
+/** Detail-first playback error: exact cause before the generic message. */
+fun formatPlaybackError(
+    errorCodeName: String?, causeClass: String?, causeMessage: String?, message: String?
+): String {
+    val detail = listOfNotNull(
+        causeClass?.substringAfterLast('.')?.takeIf { it.isNotBlank() },
+        causeMessage?.takeIf { it.isNotBlank() }
+    ).joinToString(": ")
+    val head = detail.ifBlank { message?.takeIf { it.isNotBlank() } ?: "Playback error" }
+    val code = errorCodeName?.takeIf { it.isNotBlank() }
+    return if (code != null && !head.contains(code)) "$head\n($code)" else head
+}

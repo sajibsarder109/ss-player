@@ -18,6 +18,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,16 +111,25 @@ fun PlayerScreen(
         else playlist
     }
     val delayProcessor = remember { AudioDelayProcessor() }
-    val player = remember {
-        ExoPlayer.Builder(ctx, SSRenderersFactory(ctx, delayProcessor, prefs.decoderMode == "SW"))
-            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+    var decoderSw by remember { mutableStateOf(prefs.decoderMode == "SW") }
+    var audioDisabled by remember { mutableStateOf(false) }
+    var fallbackStage by remember { mutableIntStateOf(0) }
+    var fallbackIndex by remember { mutableIntStateOf(-1) }
+    var player by remember {
+        mutableStateOf(
+            ExoPlayer.Builder(ctx, SSRenderersFactory(ctx, delayProcessor, prefs.decoderMode == "SW"))
+                .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build())
     }
     var loudness by remember { mutableStateOf<LoudnessEnhancer?>(null) }
     fun applyBoost(percent: Int) {
         prefs.volumeBoost = percent
         try {
             if (percent > 100) {
-                val le = loudness ?: LoudnessEnhancer(player.audioSessionId).also { loudness = it }
+                // audioSessionId is 0 (UNSET) until the audio renderer runs;
+                // LoudnessEnhancer(0) throws. Defer until playing (listener).
+                val sid = player.audioSessionId
+                if (sid == 0) return
+                val le = loudness ?: LoudnessEnhancer(sid).also { loudness = it }
                 le.setTargetGain(boostGainMb(percent)); le.enabled = true
             } else loudness?.enabled = false
         } catch (_: Exception) {}
@@ -194,35 +204,98 @@ fun PlayerScreen(
             } catch (e: Exception) { hud = "Font error: ${e.message}" }
         }
     }
+    // --- Player lifecycle with bounded error fallback (v1.1.1) ---
+    fun startPlayer(p: ExoPlayer, index: Int, posMs: Long) {
+        val mediaItems = items.map { MediaItem.fromUri(it.uri) }
+        p.setMediaItems(mediaItems, index.coerceIn(0, (items.size-1).coerceAtLeast(0)), posMs)
+        if (audioDisabled) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        }
+        p.playbackParameters = PlaybackParameters(speed)
+        p.repeatMode = when (loopMode) {
+            LoopMode.OFF -> Player.REPEAT_MODE_OFF
+            LoopMode.ONE -> Player.REPEAT_MODE_ONE
+            LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+        p.shuffleModeEnabled = shuffle
+        p.prepare()
+        p.playWhenReady = true
+    }
+    val errorHandler = remember { arrayOfNulls<(ExoPlayer, PlaybackException) -> Unit>(1) }
+    fun makeListener(p: ExoPlayer): Player.Listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (p !== player) return
+            playing = isPlaying
+            if (isPlaying) {
+                error = ""
+                if (boost > 100 && loudness == null) applyBoost(boost)
+            }
+        }
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            if (p !== player) return
+            val idx = p.currentMediaItemIndex
+            items.getOrNull(idx)?.let { title = it.title; prefs.addRecent(it.uri.toString()) }
+        }
+        override fun onPlayerError(e: PlaybackException) { errorHandler[0]?.invoke(p, e) }
+    }
+    fun recreatePlayer(note: String) {
+        val idx = player.currentMediaItemIndex
+        val pos = player.currentPosition.coerceAtLeast(0)
+        val old = player
+        val np = ExoPlayer.Builder(ctx, SSRenderersFactory(ctx, delayProcessor, decoderSw))
+            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+        player = np
+        np.addListener(makeListener(np))
+        startPlayer(np, idx, pos)
+        try { loudness?.release() } catch (_: Exception) {}; loudness = null
+        old.release()
+        error = ""
+        if (note.isNotEmpty()) hud = note
+    }
+    fun handlePlayerError(p: ExoPlayer, e: PlaybackException) {
+        if (p !== player) return
+        val idx = p.currentMediaItemIndex
+        if (idx != fallbackIndex) { fallbackIndex = idx; fallbackStage = 0 }
+        when (nextFallbackStep(fallbackStage)) {
+            FallbackStep.DISABLE_DELAY_BOOST -> {
+                fallbackStage = 1
+                delayProcessor.enabled = false; delayProcessor.delayMs = 0; audioDelayMs = 0
+                boost = 100; prefs.volumeBoost = 100
+                recreatePlayer(fallbackNote(FallbackStep.DISABLE_DELAY_BOOST))
+            }
+            FallbackStep.OPPOSITE_DECODER -> {
+                fallbackStage = 2
+                decoderSw = !decoderSw
+                recreatePlayer(fallbackNote(FallbackStep.OPPOSITE_DECODER) +
+                    if (decoderSw) " (SW)" else " (HW)")
+            }
+            FallbackStep.DISABLE_AUDIO -> {
+                fallbackStage = 3
+                audioDisabled = true
+                recreatePlayer(fallbackNote(FallbackStep.DISABLE_AUDIO))
+            }
+            FallbackStep.GIVE_UP -> {
+                error = formatPlaybackError(e.errorCodeName, e.cause?.javaClass?.name,
+                    e.cause?.message, e.message)
+            }
+        }
+    }
+    errorHandler[0] = { p, e -> handlePlayerError(p, e) }
     DisposableEffect(Unit) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        val mediaItems = items.map { MediaItem.fromUri(it.uri) }
-        player.setMediaItems(mediaItems, startIndex.coerceIn(0, (items.size-1).coerceAtLeast(0)), 0)
-        player.prepare()
         val first = items.getOrNull(startIndex)
-        if (prefs.resume && first != null) {
-            val pos = prefs.position(first.uri.toString())
-            if (pos > 0) player.seekTo(pos)
-        }
-        player.playWhenReady = true
-        if (boost > 100) applyBoost(boost)
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                val idx = player.currentMediaItemIndex
-                items.getOrNull(idx)?.let { title = it.title; prefs.addRecent(it.uri.toString()) }
-            }
-            override fun onPlayerError(e: PlaybackException) { error = e.message ?: "Playback error" }
-        }
-        player.addListener(listener)
+        val resumePos = if (prefs.resume && first != null)
+            prefs.position(first.uri.toString()).coerceAtLeast(0) else 0L
+        player.addListener(makeListener(player))
+        startPlayer(player, startIndex, resumePos)
         first?.let { prefs.addRecent(it.uri.toString()) }
         onDispose {
             val idx = player.currentMediaItemIndex
             items.getOrNull(idx)?.let { prefs.savePosition(it.uri.toString(), player.currentPosition, player.duration) }
-            player.removeListener(listener); try { loudness?.release() } catch (_: Exception) {}; player.release()
+            try { loudness?.release() } catch (_: Exception) {}; player.release()
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             controller.show(WindowInsetsCompat.Type.systemBars())
             val lp = activity.window.attributes; lp.screenBrightness = -1f; activity.window.attributes = lp
@@ -320,6 +393,7 @@ fun PlayerScreen(
                 }
             },
             update = { v ->
+                if (v.player !== player) v.player = player
                 v.resizeMode = aspects[aspectIdx].first
                 v.scaleX = zoom; v.scaleY = zoom
             },
@@ -437,7 +511,10 @@ fun PlayerScreen(
                     .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(16.dp))
         }
         if (error.isNotEmpty()) {
-            Text(error, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            SelectionContainer(Modifier.align(Alignment.Center).padding(24.dp)
+                .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(12.dp)).padding(16.dp)) {
+                Text(error, color = Color(0xFFFF8A80), fontSize = 14.sp, textAlign = TextAlign.Center)
+            }
         }
         if (locked && prefs.lockMode == "KIDS") {
             // Kids Lock: tap 4 corners clockwise TL -> TR -> BR -> BL to unlock.
@@ -506,9 +583,11 @@ fun PlayerScreen(
                                         abB < 0 -> { abB = position; hud = "A-B ${formatDuration(abA)}-${formatDuration(abB)}" }
                                         else -> { abA = -1; abB = -1; hud = "A-B off" }
                                     }; showMore = false })
-                            DropdownMenuItem(text = { Text("Decoder: ${prefs.decoderMode} (next playback)") }, onClick = {
-                                prefs.decoderMode = if (prefs.decoderMode == "HW") "SW" else "HW"
-                                hud = "Decoder ${prefs.decoderMode} — reopen video"; showMore = false })
+                            DropdownMenuItem(text = { Text("Decoder: ${if (decoderSw) "SW" else "HW"}") }, onClick = {
+                                decoderSw = !decoderSw
+                                prefs.decoderMode = if (decoderSw) "SW" else "HW"
+                                showMore = false
+                                recreatePlayer("Decoder ${prefs.decoderMode}") })
                             DropdownMenuItem(text = { Text("Volume boost: $boost%") }, onClick = {
                                 boost = if (boost >= 200) 100 else boost + 25
                                 applyBoost(boost); hud = "Boost $boost%" })
@@ -517,8 +596,10 @@ fun PlayerScreen(
                                     audioDelayMs >= 2000 -> -2000
                                     else -> audioDelayMs + 250 }
                                 delayProcessor.delayMs = audioDelayMs
-                                player.seekTo(player.currentPosition)
-                                hud = "Audio delay ${audioDelayMs}ms" })
+                                delayProcessor.enabled = audioDelayMs != 0L
+                                // Sink rebuilds its processor chain only on
+                                // configure; recreate to apply reliably.
+                                recreatePlayer("Audio delay ${audioDelayMs}ms") })
                             DropdownMenuItem(text = { Text("Clock & battery: ${if (prefs.clockBattery) "On" else "Off"}") },
                                 onClick = { prefs.clockBattery = !prefs.clockBattery; showMore = false })
                             DropdownMenuItem(text = { Text("Lock mode: ${prefs.lockMode}") }, onClick = {
