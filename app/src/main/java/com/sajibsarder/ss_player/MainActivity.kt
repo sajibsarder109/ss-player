@@ -156,9 +156,10 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<VideoItem?>(null) }
     var fileMsg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    suspend fun refresh() { loading = true; videos = Library.scan(ctx); loading = false }
     val writeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()) { scope.launch { refresh() } }
-    val scope = rememberCoroutineScope()
 
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
         else Manifest.permission.READ_EXTERNAL_STORAGE
@@ -167,7 +168,6 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
 
-    suspend fun refresh() { loading = true; videos = Library.scan(ctx); loading = false }
     LaunchedEffect(granted) { if (granted) refresh() else loading = false }
     LaunchedEffect(Unit) {
         val now = System.currentTimeMillis()
