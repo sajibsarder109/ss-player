@@ -827,59 +827,6 @@ fun PlayerScreen(
                         }
                     }
                 }
-                // Minimal centre controls like YouTube: prev / play / next
-                // in small dark circles. No +/-10s buttons (double-tap/swipe seek).
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                        .clickable { player.seekToPreviousMediaItem() },
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.SkipPrevious, "Previous", tint = Color.White,
-                            modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(36.dp))
-                    Box(Modifier.size(56.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
-                        .combinedClickable(
-                            onClick = { if (playing) player.pause() else player.play() },
-                            onLongClick = {
-                                prefs.backgroundAudio = true
-                                hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
-                                player.play(); activity.moveTaskToBack(true)
-                            }),
-                        contentAlignment = Alignment.Center) {
-                        Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            "Play/Pause (long-press: background play)", tint = Color.White,
-                            modifier = Modifier.size(30.dp))
-                    }
-                    Spacer(Modifier.width(36.dp))
-                    Box {
-                        Box(Modifier.size(44.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                            .combinedClickable(
-                                onClick = { player.seekToNextMediaItem() },
-                                onLongClick = { showLoopMenu = true }),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.SkipNext, "Next (long-press: loop/shuffle)",
-                                tint = Color.White, modifier = Modifier.size(22.dp))
-                        }
-                        DropdownMenu(expanded = showLoopMenu, onDismissRequest = { showLoopMenu = false }) {
-                            LoopMode.values().forEach { m ->
-                                DropdownMenuItem(text = { Text("Loop ${m.name}" + if (m == loopMode) " ✓" else "") },
-                                    onClick = {
-                                        loopMode = m
-                                        player.repeatMode = when (m) {
-                                            LoopMode.OFF -> Player.REPEAT_MODE_OFF
-                                            LoopMode.ONE -> Player.REPEAT_MODE_ONE
-                                            LoopMode.ALL -> Player.REPEAT_MODE_ALL }
-                                        showLoopMenu = false })
-                            }
-                            DropdownMenuItem(text = { Text("Shuffle " + if (shuffle) "✓" else "") }, onClick = {
-                                shuffle = !shuffle; player.shuffleModeEnabled = shuffle; showLoopMenu = false })
-                        }
-                    }
-                }
                 // YouTube-style: time at left, thin red seek bar full width.
                 Text((if (showRemaining && duration > 0) "-" + formatDuration(duration - position)
                         else formatDuration(position)) + " / " + formatDuration(duration),
@@ -917,6 +864,60 @@ fun PlayerScreen(
                     Box(Modifier.size(12.dp).align(Alignment.CenterStart)
                         .offset(x = (maxWidth * frac) - 6.dp)
                         .background(Color(0xFF2E7CF6), RoundedCornerShape(6.dp)))
+                }
+            }
+            // Minimal centre controls like YouTube: prev / play / next
+            // in small dark circles. No +/-10s buttons (double-tap/swipe seek).
+            Row(Modifier.align(Alignment.Center).fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                    .clickable { player.seekToPreviousMediaItem() },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.SkipPrevious, "Previous", tint = Color.White,
+                        modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(36.dp))
+                Box(Modifier.size(56.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
+                    .combinedClickable(
+                        onClick = { if (playing) player.pause() else player.play() },
+                        onLongClick = {
+                            prefs.backgroundAudio = true
+                            hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
+                            player.play(); activity.moveTaskToBack(true)
+                        }),
+                    contentAlignment = Alignment.Center) {
+                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        "Play/Pause (long-press: background play)", tint = Color.White,
+                        modifier = Modifier.size(30.dp))
+                }
+                Spacer(Modifier.width(36.dp))
+                Box {
+                    Box(Modifier.size(44.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        .combinedClickable(
+                            onClick = { player.seekToNextMediaItem() },
+                            onLongClick = { showLoopMenu = true }),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.SkipNext, "Next (long-press: loop/shuffle)",
+                            tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    DropdownMenu(expanded = showLoopMenu, onDismissRequest = { showLoopMenu = false }) {
+                        LoopMode.values().forEach { m ->
+                            DropdownMenuItem(text = { Text("Loop ${m.name}" + if (m == loopMode) " ✓" else "") },
+                                onClick = {
+                                    loopMode = m
+                                    player.repeatMode = when (m) {
+                                        LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                                        LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                                        LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+                                    showLoopMenu = false })
+                        }
+                        DropdownMenuItem(text = { Text("Shuffle " + if (shuffle) "✓" else "") }, onClick = {
+                            shuffle = !shuffle; player.shuffleModeEnabled = shuffle; showLoopMenu = false })
+                    }
                 }
             }
             Box(Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(40.dp)
