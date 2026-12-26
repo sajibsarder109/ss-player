@@ -113,6 +113,20 @@ class UtilTest {
         assertEquals(RotationMode.PORTRAIT, nextRotationMode(RotationMode.AUTO))
         assertEquals(RotationMode.AUTO, nextRotationMode(RotationMode.LANDSCAPE))
     }
+    @Test fun gestureModes() {
+        // Right side vertical = volume, left side vertical = brightness
+        assertEquals(2, gestureMode(0.8f, 0f, -100f))
+        assertEquals(2, gestureMode(0.8f, 5f, 100f))
+        assertEquals(1, gestureMode(0.2f, 0f, -100f))
+        assertEquals(1, gestureMode(0.2f, -5f, 100f))
+        // Horizontal either way = seek, wherever it starts
+        assertEquals(3, gestureMode(0.8f, 100f, 10f))
+        assertEquals(3, gestureMode(0.2f, -100f, 10f))
+        assertEquals(3, gestureMode(0.5f, -100f, 0f))
+        // Centre vertical and tiny drags do nothing (never speed)
+        assertEquals(0, gestureMode(0.5f, 0f, -100f))
+        assertEquals(0, gestureMode(0.8f, 3f, -5f))
+    }
     @Test fun audioDelayBytesAligned() {
         assertEquals(0, audioDelayBytes(0, 44100, 2))
         assertEquals(0, audioDelayBytes(500, 0, 2))
