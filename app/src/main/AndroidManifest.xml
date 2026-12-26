@@ -12,7 +12,7 @@
     <application
         android:name=".SSPlayerApp"
         android:allowBackup="true"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:label="SS Player"
         android:supportsRtl="true"
         android:theme="@style/Theme.SSPlayer"
