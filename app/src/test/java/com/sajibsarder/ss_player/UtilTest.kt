@@ -77,6 +77,42 @@ class UtilTest {
             formatPlaybackError(null, null, null, "Unexpected runtime error"))
         assertEquals("Playback error", formatPlaybackError(null, null, null, null))
     }
+    @Test fun aspectCycleAndStretch() {
+        assertEquals("FIT TO SCREEN", AspectMode.FIT.label)
+        assertEquals(AspectMode.STRETCH, nextAspectMode(AspectMode.FIT))
+        assertEquals(AspectMode.CROP, nextAspectMode(AspectMode.STRETCH))
+        assertEquals(AspectMode.ORIGINAL, nextAspectMode(AspectMode.CROP))
+        assertEquals("100%", AspectMode.ORIGINAL.label)
+        assertEquals(AspectMode.FIT, nextAspectMode(AspectMode.CLASSIC))
+        val wide = stretchScales(2000, 1000, 1000, 1000) // view wider than video
+        assertEquals(2f, wide.first, 0.001f); assertEquals(1f, wide.second, 0.001f)
+        val tall = stretchScales(1000, 2000, 1000, 1000)
+        assertEquals(1f, tall.first, 0.001f); assertEquals(2f, tall.second, 0.001f)
+        assertEquals(1f to 1f, stretchScales(0, 0, 100, 100))
+    }
+    @Test fun zoomAndSleep() {
+        assertEquals(84, zoomPercent(0.84f)); assertEquals(202, zoomPercent(2.02f))
+        assertEquals(50, zoomPercent(0.1f)); assertEquals(400, zoomPercent(9f))
+        assertEquals(listOf(0,5,10,15,30,60), SLEEP_TIMER_OPTIONS)
+        assertEquals("Off", sleepRemainingLabel(0))
+        assertEquals("9:05", sleepRemainingLabel(545))
+    }
+    @Test fun playlistOps() {
+        var uris = playlistAdd(emptyList(), "a")
+        uris = playlistAdd(uris, "b"); uris = playlistAdd(uris, "a")
+        assertEquals(listOf("a","b"), uris)
+        assertEquals(listOf("b"), playlistRemove(uris, "a"))
+        assertEquals(emptyList<String>(), playlistRemove(uris, "x").filter { it == "x" })
+    }
+    @Test fun quickActionDefaults() {
+        assertEquals(DEFAULT_QUICK_ACTIONS, parseQuickActions(null))
+        assertEquals(DEFAULT_QUICK_ACTIONS, parseQuickActions(emptySet()))
+        assertEquals(DEFAULT_QUICK_ACTIONS, parseQuickActions(setOf("NOPE")))
+        assertEquals(listOf(QuickAction.NIGHT, QuickAction.MUTE),
+            parseQuickActions(setOf("MUTE", "NIGHT")))
+        assertEquals(RotationMode.PORTRAIT, nextRotationMode(RotationMode.AUTO))
+        assertEquals(RotationMode.AUTO, nextRotationMode(RotationMode.LANDSCAPE))
+    }
     @Test fun audioDelayBytesAligned() {
         assertEquals(0, audioDelayBytes(0, 44100, 2))
         assertEquals(0, audioDelayBytes(500, 0, 2))
