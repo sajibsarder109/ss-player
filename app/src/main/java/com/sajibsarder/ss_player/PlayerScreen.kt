@@ -154,6 +154,7 @@ fun PlayerScreen(
     var speed by remember { mutableFloatStateOf(1f) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var hud by remember { mutableStateOf("") }
+    var lastTapTime by remember { mutableLongStateOf(0L) }
     var showSpeed by remember { mutableStateOf(false) }
     var showTracks by remember { mutableStateOf(false) }
     var showSubs by remember { mutableStateOf(false) }
@@ -631,29 +632,19 @@ fun PlayerScreen(
                         player.seekTo((startPos + d).coerceIn(0, duration))
                     }
                     moved < 24f && upTime - down.uptimeMillis < 400 -> {
-                        // Tap, unless a second tap follows quickly (double-tap seek).
-                        val second = kotlinx.coroutines.withTimeoutOrNull(300) {
-                            awaitFirstDown(requireUnconsumed = false)
-                        }
-                        if (second == null) {
+                        // Tap toggles controls; a second tap within 400ms is a
+                        // double-tap seek and undoes the first toggle.
+                        if (upTime - lastTapTime < 400) {
+                            lastTapTime = 0L
                             controls = !controls
+                            if (down.position.x < size.width / 2) {
+                                player.seekBack(); hud = "-10s"
+                            } else {
+                                player.seekForward(); hud = "+10s"
+                            }
                         } else {
-                            var secondMoved = 0f; var secondLast = second.position
-                            while (true) {
-                                val e = awaitPointerEvent()
-                                val pr = e.changes.filter { it.pressed }
-                                if (pr.isEmpty()) break
-                                secondMoved += (pr[0].position - secondLast).getDistance()
-                                secondLast = pr[0].position
-                                pr.forEach { it.consume() }
-                            }
-                            if (secondMoved < 48f) {
-                                if (second.position.x < size.width / 2) {
-                                    player.seekBack(); hud = "-10s"
-                                } else {
-                                    player.seekForward(); hud = "+10s"
-                                }
-                            }
+                            lastTapTime = upTime
+                            controls = !controls
                         }
                     }
                 }
