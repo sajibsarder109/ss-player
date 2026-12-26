@@ -23,8 +23,9 @@ Updates also arrive inside the app (Settings → Check for updates).
   MP4/HLS/DASH) with link-handling setting
 - Decoder HW / SW-prefer toggle, volume boost up to 200%, audio delay
   -2000..+2000 ms
-- Gestures: brightness (left), volume (right), seek with time HUD
-  (horizontal), double-tap +/-10s, pinch zoom, two-finger swipe speed,
+- Gestures: swipe up/down on the left for brightness, on the right for
+  volume; swipe right/left to seek forward/back with time HUD;
+  double-tap +/-10s, pinch zoom. Playback speed is the 1X button only,
   long-press 2x
 - Kids Lock (tap 4 corners clockwise) and normal lock modes
 - Subtitles: embedded tracks + external SRT, ASS/SSA, WebVTT, SAMI (.smi),
