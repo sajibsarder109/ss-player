@@ -9,6 +9,13 @@ import android.content.IntentFilter
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Equalizer
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.PixelCopy
 import android.os.BatteryManager
 import android.net.Uri
 import android.os.Build
@@ -28,6 +35,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +59,7 @@ import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -142,7 +152,6 @@ fun PlayerScreen(
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
-    var aspectIdx by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var hud by remember { mutableStateOf("") }
     var showSpeed by remember { mutableStateOf(false) }
@@ -170,6 +179,24 @@ fun PlayerScreen(
     var subBorder by remember { mutableStateOf(prefs.subBorder) }
     var subFont by remember { mutableStateOf<FontFamily?>(null) }
     var longPressSpeed by remember { mutableStateOf(false) }
+    // v1.2.0 state
+    var nightMode by remember { mutableStateOf(false) }
+    var muted by remember { mutableStateOf(false) }
+    var expandedActions by remember { mutableStateOf(false) }
+    var quickActions by remember { mutableStateOf(prefs.quickActions()) }
+    var showCustomise by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var sleepEndsAt by remember { mutableLongStateOf(0L) }
+    var sleepRemainingSec by remember { mutableLongStateOf(0L) }
+    var showEq by remember { mutableStateOf(false) }
+    var equalizer by remember { mutableStateOf<Equalizer?>(null) }
+    var eqError by remember { mutableStateOf("") }
+    var eqEnabled by remember { mutableStateOf(false) }
+    var eqLevels by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var rotationMode by remember { mutableStateOf(RotationMode.AUTO) }
+    var showResumePrompt by remember { mutableStateOf(false) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val focusRequester = remember { FocusRequester() }
     val subColors = listOf(Color.White, Color.Yellow, Color.Cyan, Color(0xFF86EFAC), Color(0xFFF9A8D4))
     val scope = rememberCoroutineScope()
@@ -290,12 +317,14 @@ fun PlayerScreen(
         val resumePos = if (prefs.resume && first != null)
             prefs.position(first.uri.toString()).coerceAtLeast(0) else 0L
         player.addListener(makeListener(player))
+        if (resumePos > 3000) showResumePrompt = true
         startPlayer(player, startIndex, resumePos)
         first?.let { prefs.addRecent(it.uri.toString()) }
         onDispose {
             val idx = player.currentMediaItemIndex
             items.getOrNull(idx)?.let { prefs.savePosition(it.uri.toString(), player.currentPosition, player.duration) }
-            try { loudness?.release() } catch (_: Exception) {}; player.release()
+            try { loudness?.release() } catch (_: Exception) {}
+            try { equalizer?.release() } catch (_: Exception) {}; player.release()
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             controller.show(WindowInsetsCompat.Type.systemBars())
             val lp = activity.window.attributes; lp.screenBrightness = -1f; activity.window.attributes = lp
@@ -317,7 +346,7 @@ fun PlayerScreen(
             duration = player.duration.coerceAtLeast(0)
             buffered = player.bufferedPosition.coerceAtLeast(0)
             abRepeatTarget(position, abA, abB)?.let { player.seekTo(it) }
-            if (prefs.clockBattery) {
+            run {
                 clockText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                     .format(java.util.Date())
                 val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -332,14 +361,137 @@ fun PlayerScreen(
         if (controls && playing) { delay(3500); controls = false }
     }
     LaunchedEffect(hud) { if (hud.isNotEmpty()) { delay(1200); hud = "" } }
+    LaunchedEffect(sleepEndsAt) {
+        if (sleepEndsAt <= 0L) { sleepRemainingSec = 0; return@LaunchedEffect }
+        while (true) {
+            val left = (sleepEndsAt - System.currentTimeMillis()) / 1000
+            if (left <= 0) {
+                sleepRemainingSec = 0; sleepEndsAt = 0
+                player.pause(); hud = tr(bn, "Sleep timer: paused", "স্লিপ টাইমার: থামল")
+                break
+            }
+            sleepRemainingSec = left; delay(1000)
+        }
+    }
 
-    val aspects = listOf(
-        AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit",
-        AspectRatioFrameLayout.RESIZE_MODE_FILL to "Fill",
-        AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Crop",
-        AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH to "16:9",
-        AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT to "4:3"
-    )
+    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
+    fun resizeModeFor(m: AspectMode) = when (m) {
+        AspectMode.FIT, AspectMode.STRETCH, AspectMode.ORIGINAL ->
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        AspectMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        AspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        AspectMode.WIDE -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
+        AspectMode.CLASSIC -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+    }
+    fun cycleAspect() {
+        aspectMode = nextAspectMode(aspectMode)
+        if (aspectMode == AspectMode.ORIGINAL) zoom = 1f
+        hud = aspectMode.label
+    }
+    fun toggleMute() {
+        muted = !muted; player.volume = if (muted) 0f else 1f
+        hud = if (muted) tr(bn, "Muted", "মিউট") else tr(bn, "Unmuted", "আনমিউট")
+    }
+    fun backgroundPlay() {
+        prefs.backgroundAudio = true
+        hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
+        player.play(); activity.moveTaskToBack(true)
+    }
+    fun cycleRotation() {
+        rotationMode = nextRotationMode(rotationMode)
+        activity.requestedOrientation = when (rotationMode) {
+            RotationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            RotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            RotationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        hud = "Rotation: ${rotationMode.name}"
+    }
+    fun openEqualizer() {
+        showEq = true; eqError = ""
+        if (equalizer == null) {
+            val sid = player.audioSessionId
+            if (sid == 0) { eqError = "Audio session not ready yet — play the video first."; return }
+            try {
+                val eq = Equalizer(0, sid)
+                equalizer = eq; eqEnabled = eq.enabled
+                eqLevels = (0 until eq.numberOfBands.toInt()).map {
+                    eq.getBandLevel(it.toShort()).toInt() }
+            } catch (e: Exception) {
+                eqError = "Equalizer unavailable: ${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+    }
+    fun takeScreenshot() {
+        val view = playerViewRef
+        if (view == null || view.width <= 0 || view.height <= 0) {
+            hud = "Screenshot failed: video view not ready"; return
+        }
+        if (Build.VERSION.SDK_INT < 26) {
+            hud = "Screenshot needs Android 8 or newer"; return
+        }
+        try {
+            val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(view, bmp, { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    hud = "Screenshot failed (PixelCopy $result)"
+                } else scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val name = "SSPlayer-" + System.currentTimeMillis() + ".png"
+                        val cv = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                            if (Build.VERSION.SDK_INT >= 29)
+                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SSPlayer")
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                            ?: throw IllegalStateException("MediaStore insert returned null")
+                        ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                            if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out))
+                                throw IllegalStateException("PNG encode failed")
+                        } ?: throw IllegalStateException("Could not open output")
+                        hud = tr(bn, "Screenshot saved to Pictures/SSPlayer",
+                            "স্ক্রিনশট Pictures/SSPlayer এ সেভ হয়েছে")
+                    } catch (e: Exception) {
+                        hud = "Screenshot failed: ${e.javaClass.simpleName}: ${e.message}"
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) {
+            hud = "Screenshot failed: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+    fun doQuickAction(a: QuickAction) {
+        when (a) {
+            QuickAction.EQUALIZER -> openEqualizer()
+            QuickAction.SPEED -> showSpeed = true
+            QuickAction.SCREENSHOT -> takeScreenshot()
+            QuickAction.AUDIO -> showTracks = true
+            QuickAction.ASPECT -> cycleAspect()
+            QuickAction.NIGHT -> { nightMode = !nightMode
+                hud = if (nightMode) "Night Mode on" else "Night Mode off" }
+            QuickAction.CUSTOMISE -> showCustomise = true
+            QuickAction.LOOP -> {
+                loopMode = nextLoopMode(loopMode)
+                player.repeatMode = when (loopMode) {
+                    LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                    LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                    LoopMode.ALL -> Player.REPEAT_MODE_ALL }
+                hud = "Loop: ${loopMode.name}" }
+            QuickAction.SHUFFLE -> { shuffle = !shuffle; player.shuffleModeEnabled = shuffle
+                hud = "Shuffle ${if (shuffle) "On" else "Off"}" }
+            QuickAction.MUTE -> toggleMute()
+            QuickAction.SLEEP -> showSleep = true
+            QuickAction.AB_REPEAT -> {
+                when {
+                    abA < 0 -> { abA = position; hud = "A = ${formatDuration(abA)}" }
+                    abB < 0 -> { abB = position; hud = "A-B ${formatDuration(abA)}-${formatDuration(abB)}" }
+                    else -> { abA = -1; abB = -1; hud = "A-B off" }
+                } }
+            QuickAction.BACKGROUND -> backgroundPlay()
+            QuickAction.ROTATION -> cycleRotation()
+        }
+    }
     val subClock = subtitleClockMs(position, subDelayMs, subSpeed)
     val currentCue = cues.firstOrNull { subClock in it.startMs..it.endMs }
     val currentCue2 = cues2.firstOrNull { subClock in it.startMs..it.endMs }
@@ -393,11 +545,16 @@ fun PlayerScreen(
                 }
             },
             update = { v ->
+                playerViewRef = v
                 if (v.player !== player) v.player = player
-                v.resizeMode = aspects[aspectIdx].first
-                v.scaleX = zoom; v.scaleY = zoom
+                v.resizeMode = resizeModeFor(aspectMode)
+                val vs = player.videoSize
+                val stretch = if (aspectMode == AspectMode.STRETCH)
+                    stretchScales(viewSize.width, viewSize.height, vs.width, vs.height)
+                    else 1f to 1f
+                v.scaleX = zoom * stretch.first; v.scaleY = zoom * stretch.second
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().onSizeChanged { viewSize = it }
         )
         // Gesture layer
         Box(Modifier.fillMaxSize()
@@ -475,7 +632,8 @@ fun PlayerScreen(
                 detectTransformGestures { _, pan, gestureZoom, _ ->
                     if (!locked) {
                         if (kotlin.math.abs(gestureZoom - 1f) > 0.01f) {
-                            zoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                            zoom = clampZoom(zoom * gestureZoom)
+                            hud = "${zoomPercent(zoom)}%"
                         } else if (kotlin.math.abs(pan.y) > 2f) {
                             // Two-finger vertical swipe: playback speed.
                             speedAccum += -pan.y
@@ -489,6 +647,16 @@ fun PlayerScreen(
                 }
             }
         )
+        if (nightMode) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF2A1503).copy(alpha = 0.45f)))
+        }
+        if (items.getOrNull(player.currentMediaItemIndex)?.isAudio == true) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Filled.MusicNote, null, tint = Color.White, modifier = Modifier.size(96.dp))
+                Text(title, color = Color.White, fontSize = 18.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 32.dp))
+            }
+        }
         if (currentCue != null) {
             Text(currentCue.text, style = cueStyle(subSize),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp, start = 24.dp, end = 24.dp)
@@ -540,24 +708,14 @@ fun PlayerScreen(
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back", tint = Color.White) }
                     Text(title, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
+                    if (batteryPct >= 0) Text("🔋$batteryPct%", color = Color.White, fontSize = 12.sp)
+                    if (clockText.isNotEmpty()) Text("  $clockText", color = Color.White, fontSize = 12.sp)
+                    Text(if (decoderSw) "SW" else "HW", color = Color.White, fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 8.dp)
+                            .background(Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp))
                     IconButton(onClick = { showSubs = true }) { Icon(Icons.Filled.Subtitles, "Subtitles", tint = Color.White) }
                     IconButton(onClick = { showTracks = true }) { Icon(Icons.Filled.Audiotrack, "Audio", tint = Color.White) }
-                    IconButton(onClick = { showSpeed = true }) {
-                        Text(speedLabel(speed), color = Color.White)
-                    }
-                    IconButton(onClick = {
-                        aspectIdx = (aspectIdx + 1) % aspects.size; hud = aspects[aspectIdx].second
-                    }) { Icon(Icons.Filled.AspectRatio, "Aspect", tint = Color.White) }
-                    IconButton(onClick = {
-                        if (Build.VERSION.SDK_INT >= 26) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(16, 9)).build()
-                            activity.enterPictureInPictureMode(params)
-                        }
-                    }) { Icon(Icons.Filled.PictureInPictureAlt, "PiP", tint = Color.White) }
-                    IconButton(onClick = { locked = true; controls = false; kidsProgress = 0 }) {
-                        Icon(Icons.Filled.LockOpen, "Lock", tint = Color.White)
-                    }
                     Box {
                         IconButton(onClick = { showMore = true }) {
                             Icon(Icons.Filled.MoreVert, "More", tint = Color.White)
@@ -608,9 +766,56 @@ fun PlayerScreen(
                         }
                     }
                 }
+                // Quick-action row (customisable) + ">" expands all actions
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    quickActions.forEach { a ->
+                        QuickActionButton(a, speed, muted, nightMode) { doQuickAction(a) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (sleepRemainingSec > 0) Text("💤 ${sleepRemainingLabel(sleepRemainingSec)}",
+                        color = Color.White, fontSize = 12.sp)
+                    IconButton(onClick = { expandedActions = !expandedActions }) {
+                        Icon(if (expandedActions) Icons.Filled.KeyboardArrowUp
+                            else Icons.Filled.KeyboardArrowRight,
+                            "More actions", tint = Color.White)
+                    }
+                }
+                if (expandedActions) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp)) {
+                        QuickAction.values().forEach { a ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(76.dp)) {
+                                QuickActionButton(a, speed, muted, nightMode) { doQuickAction(a) }
+                                Text(a.label, color = Color.White, fontSize = 10.sp,
+                                    textAlign = TextAlign.Center, maxLines = 2)
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
+                if (showResumePrompt) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                        .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(bn, "Continue from where you stopped.",
+                            "আগের জায়গা থেকে চালু হয়েছে।"),
+                            color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { player.seekTo(0); showResumePrompt = false }) {
+                            Text("START OVER", color = Color(0xFF7DD3FC))
+                        }
+                        IconButton(onClick = { showResumePrompt = false }) {
+                            Icon(Icons.Filled.Close, "Dismiss", tint = Color.White)
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { locked = true; controls = false; kidsProgress = 0 }) {
+                        Icon(Icons.Filled.LockOpen, "Lock", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
                     IconButton(onClick = { player.seekToPreviousMediaItem() }) {
                         Icon(Icons.Filled.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(36.dp))
                     }
@@ -654,6 +859,19 @@ fun PlayerScreen(
                         }
                     }
                 }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.End) {
+                    IconButton(onClick = {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9)).build()
+                            activity.enterPictureInPictureMode(params)
+                        } else hud = "PiP needs Android 8 or newer"
+                    }) { Icon(Icons.Filled.PictureInPictureAlt, "PiP", tint = Color.White) }
+                    IconButton(onClick = { cycleRotation() }) {
+                        Icon(Icons.Filled.ScreenRotation, "Rotate", tint = Color.White)
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (showRemaining && duration > 0) "-" + formatDuration(duration - position)
                         else formatDuration(position),
@@ -677,6 +895,90 @@ fun PlayerScreen(
         }
     }
 
+    if (showSleep) {
+        AlertDialog(onDismissRequest = { showSleep = false },
+            title = { Text(tr(bn, "Sleep Timer", "স্লিপ টাইমার")) },
+            text = { Column {
+                SLEEP_TIMER_OPTIONS.forEach { min ->
+                    TextButton(onClick = {
+                        sleepEndsAt = if (min == 0) 0L
+                            else System.currentTimeMillis() + min * 60_000L
+                        hud = if (min == 0) "Sleep timer off" else "Sleep timer: $min min"
+                        showSleep = false
+                    }) { Text(if (min == 0) tr(bn, "Off", "বন্ধ") else "$min min") }
+                }
+                if (sleepRemainingSec > 0)
+                    Text(tr(bn, "Remaining", "বাকি") + ": " + sleepRemainingLabel(sleepRemainingSec))
+            } },
+            confirmButton = { TextButton(onClick = { showSleep = false }) { Text("OK") } })
+    }
+    if (showCustomise) {
+        AlertDialog(onDismissRequest = { showCustomise = false },
+            title = { Text(tr(bn, "Customise Items", "আইটেম সাজান")) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(tr(bn, "Choose quick actions for the player toolbar.",
+                    "প্লেয়ার টুলবারে কোন বাটন থাকবে বেছে নিন।"), fontSize = 12.sp)
+                QuickAction.values().forEach { a ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = quickActions.contains(a), onCheckedChange = { on ->
+                            quickActions = if (on) quickActions + a
+                                else quickActions.filter { it != a }
+                            if (quickActions.isEmpty()) quickActions = DEFAULT_QUICK_ACTIONS
+                            prefs.setQuickActions(quickActions)
+                        })
+                        Text(a.label)
+                    }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { showCustomise = false }) { Text("OK") } })
+    }
+    if (showEq) {
+        val eq = equalizer
+        AlertDialog(onDismissRequest = { showEq = false },
+            title = { Text(tr(bn, "Equalizer", "ইকুয়ালাইজার")) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (eqError.isNotEmpty()) Text(eqError, color = Color(0xFFFF8A80))
+                if (eq != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(bn, "Enabled", "চালু"), Modifier.weight(1f))
+                        Switch(checked = eqEnabled, onCheckedChange = { on ->
+                            try { eq.enabled = on; eqEnabled = on }
+                            catch (e: Exception) { eqError = "Equalizer: ${e.message}" }
+                        })
+                    }
+                    val presets = try { (0 until eq.numberOfPresets.toInt()).map {
+                        eq.getPresetName(it.toShort()) } } catch (_: Exception) { emptyList() }
+                    if (presets.isNotEmpty()) {
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            presets.forEachIndexed { i, name ->
+                                FilterChip(selected = false, onClick = {
+                                    try {
+                                        eq.usePreset(i.toShort()); eq.enabled = true; eqEnabled = true
+                                        eqLevels = (0 until eq.numberOfBands.toInt()).map {
+                                            eq.getBandLevel(it.toShort()).toInt() }
+                                    } catch (e: Exception) { eqError = "Preset: ${e.message}" }
+                                }, label = { Text(name, fontSize = 11.sp) },
+                                    modifier = Modifier.padding(end = 6.dp))
+                            }
+                        }
+                    }
+                    val range = try { eq.bandLevelRange } catch (_: Exception) { shortArrayOf(-1500, 1500) }
+                    eqLevels.forEachIndexed { band, level ->
+                        val freq = try { eq.getCenterFreq(band.toShort()) / 1000 } catch (_: Exception) { 0 }
+                        Text("${freq}Hz", fontSize = 11.sp)
+                        Slider(value = level.toFloat(),
+                            onValueChange = { v ->
+                                val nv = v.toInt().coerceIn(range[0].toInt(), range[1].toInt())
+                                eqLevels = eqLevels.toMutableList().also { it[band] = nv }
+                                try { eq.setBandLevel(band.toShort(), nv.toShort()) }
+                                catch (e: Exception) { eqError = "Band: ${e.message}" }
+                            },
+                            valueRange = range[0].toFloat()..range[1].toFloat())
+                    }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { showEq = false }) { Text("OK") } })
+    }
     if (showSpeed) {
         AlertDialog(onDismissRequest = { showSpeed = false },
             title = { Text(tr(bn, "Playback speed", "প্লেব্যাক স্পিড")) },
@@ -783,4 +1085,36 @@ fun TrackDialog(player: ExoPlayer, type: Int, title: String, onClose: () -> Unit
     AlertDialog(onDismissRequest = onClose, title = { Text(title) },
         text = { TrackList(player, type) },
         confirmButton = { TextButton(onClick = onClose) { Text("OK") } })
+}
+
+
+@Composable
+fun QuickActionButton(a: QuickAction, speed: Float, muted: Boolean,
+    nightMode: Boolean, onClick: () -> Unit) {
+    val tint = when {
+        a == QuickAction.MUTE && muted -> Color(0xFFFACC15)
+        a == QuickAction.NIGHT && nightMode -> Color(0xFFFACC15)
+        else -> Color.White
+    }
+    IconButton(onClick = onClick) {
+        when (a) {
+            QuickAction.SPEED -> Text(speedLabel(speed).uppercase(), color = tint, fontSize = 13.sp)
+            else -> Icon(when (a) {
+                QuickAction.EQUALIZER -> Icons.Filled.Equalizer
+                QuickAction.SCREENSHOT -> Icons.Filled.Screenshot
+                QuickAction.AUDIO -> Icons.Filled.Audiotrack
+                QuickAction.ASPECT -> Icons.Filled.AspectRatio
+                QuickAction.NIGHT -> Icons.Filled.Nightlight
+                QuickAction.CUSTOMISE -> Icons.Filled.Tune
+                QuickAction.LOOP -> Icons.Filled.Loop
+                QuickAction.SHUFFLE -> Icons.Filled.Shuffle
+                QuickAction.MUTE -> if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp
+                QuickAction.SLEEP -> Icons.Filled.Bedtime
+                QuickAction.AB_REPEAT -> Icons.Filled.Repeat
+                QuickAction.BACKGROUND -> Icons.Filled.Headphones
+                QuickAction.ROTATION -> Icons.Filled.ScreenRotation
+                QuickAction.SPEED -> Icons.Filled.Speed
+            }, a.label, tint = tint)
+        }
+    }
 }

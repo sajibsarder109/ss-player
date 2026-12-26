@@ -3,7 +3,7 @@ package com.sajibsarder.ss_player
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-const val APP_VERSION = "1.1.1"
+const val APP_VERSION = "1.2.0"
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -121,4 +121,63 @@ fun formatPlaybackError(
     val head = detail.ifBlank { message?.takeIf { it.isNotBlank() } ?: "Playback error" }
     val code = errorCodeName?.takeIf { it.isNotBlank() }
     return if (code != null && !head.contains(code)) "$head\n($code)" else head
+}
+
+
+// ---- v1.2.0 pure logic ----
+
+/** Aspect modes in cycle order; labels shown in the HUD exactly as written. */
+enum class AspectMode(val label: String) {
+    FIT("FIT TO SCREEN"), STRETCH("STRETCH"), CROP("CROP"),
+    ORIGINAL("100%"), FILL("FILL"), WIDE("16:9"), CLASSIC("4:3")
+}
+fun nextAspectMode(m: AspectMode): AspectMode =
+    AspectMode.values()[(m.ordinal + 1) % AspectMode.values().size]
+
+/** Non-uniform scale that stretches FIT content to fill the view exactly. */
+fun stretchScales(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pair<Float, Float> {
+    if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return 1f to 1f
+    val viewAspect = viewW.toFloat() / viewH
+    val videoAspect = videoW.toFloat() / videoH
+    return if (viewAspect > videoAspect) (viewAspect / videoAspect) to 1f
+        else 1f to (videoAspect / viewAspect)
+}
+
+/** Pinch zoom clamp + HUD percent (video showed about 84%-202%). */
+fun clampZoom(z: Float) = z.coerceIn(0.5f, 4f)
+fun zoomPercent(z: Float) = (clampZoom(z) * 100).toInt()
+
+/** Sleep timer choices in minutes; 0 = off. */
+val SLEEP_TIMER_OPTIONS = listOf(0, 5, 10, 15, 30, 60)
+fun sleepRemainingLabel(remainingSec: Long): String =
+    if (remainingSec <= 0) "Off" else "%d:%02d".format(remainingSec / 60, remainingSec % 60)
+
+/** Player quick actions; first five are the default toolbar row. */
+enum class QuickAction(val label: String) {
+    EQUALIZER("Equalizer"), SPEED("Speed"), SCREENSHOT("Screenshot"),
+    AUDIO("Audio track"), ASPECT("Aspect"), NIGHT("Night Mode"),
+    CUSTOMISE("Customise Items"), LOOP("Loop"), SHUFFLE("Shuffle"),
+    MUTE("Mute"), SLEEP("Sleep Timer"), AB_REPEAT("A-B Repeat"),
+    BACKGROUND("Background Play"), ROTATION("Screen Rotation")
+}
+val DEFAULT_QUICK_ACTIONS = listOf(
+    QuickAction.EQUALIZER, QuickAction.SPEED, QuickAction.SCREENSHOT,
+    QuickAction.AUDIO, QuickAction.ASPECT)
+fun parseQuickActions(saved: Set<String>?): List<QuickAction> {
+    if (saved.isNullOrEmpty()) return DEFAULT_QUICK_ACTIONS
+    val parsed = QuickAction.values().filter { saved.contains(it.name) }
+    return parsed.ifEmpty { DEFAULT_QUICK_ACTIONS }
+}
+
+/** Playlist item ops: no duplicates, order preserved. */
+fun playlistAdd(uris: List<String>, uri: String): List<String> =
+    if (uris.contains(uri)) uris else uris + uri
+fun playlistRemove(uris: List<String>, uri: String): List<String> = uris.filter { it != uri }
+
+/** Screen rotation cycle: AUTO -> PORTRAIT -> LANDSCAPE -> AUTO. */
+enum class RotationMode { AUTO, PORTRAIT, LANDSCAPE }
+fun nextRotationMode(m: RotationMode) = when (m) {
+    RotationMode.AUTO -> RotationMode.PORTRAIT
+    RotationMode.PORTRAIT -> RotationMode.LANDSCAPE
+    RotationMode.LANDSCAPE -> RotationMode.AUTO
 }

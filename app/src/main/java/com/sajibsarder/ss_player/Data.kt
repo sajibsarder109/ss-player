@@ -14,8 +14,10 @@ class SSPlayerApp : Application()
 data class VideoItem(
     val id: Long, val uri: Uri, val title: String, val folder: String,
     val durationMs: Long, val sizeBytes: Long, val width: Int, val height: Int,
-    val dateModified: Long, val path: String = ""
+    val dateModified: Long, val path: String = "", val isAudio: Boolean = false
 )
+
+data class Playlist(val name: String, val uris: List<String>)
 
 enum class SortMode { NAME, DATE, SIZE, DURATION }
 
@@ -52,6 +54,46 @@ object Library {
                         if (iW >= 0) c.getInt(iW) else 0, if (iH >= 0) c.getInt(iH) else 0,
                         if (iDate >= 0) c.getLong(iDate) else 0,
                         if (iData >= 0) c.getString(iData) ?: "" else ""
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        out
+    }
+
+    suspend fun scanAudio(ctx: Context): List<VideoItem> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<VideoItem>()
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val proj = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_MODIFIED, MediaStore.Audio.Media.DATA
+        )
+        try {
+            ctx.contentResolver.query(collection, proj, null, null,
+                MediaStore.Audio.Media.DATE_MODIFIED + " DESC")?.use { c ->
+                fun idx(name: String) = c.getColumnIndex(name)
+                val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val iTitle = idx(MediaStore.Audio.Media.TITLE)
+                val iName = idx(MediaStore.Audio.Media.DISPLAY_NAME)
+                val iArtist = idx(MediaStore.Audio.Media.ARTIST)
+                val iDur = idx(MediaStore.Audio.Media.DURATION)
+                val iSize = idx(MediaStore.Audio.Media.SIZE)
+                val iDate = idx(MediaStore.Audio.Media.DATE_MODIFIED)
+                val iData = idx(MediaStore.Audio.Media.DATA)
+                while (c.moveToNext()) {
+                    val id = c.getLong(iId)
+                    val title = (if (iTitle >= 0) c.getString(iTitle) else null)
+                        ?: (if (iName >= 0) c.getString(iName) else null) ?: "Audio"
+                    out += VideoItem(
+                        id, ContentUris.withAppendedId(collection, id), title,
+                        (if (iArtist >= 0) c.getString(iArtist) else null) ?: "Music",
+                        if (iDur >= 0) c.getLong(iDur) else 0,
+                        if (iSize >= 0) c.getLong(iSize) else 0, 0, 0,
+                        if (iDate >= 0) c.getLong(iDate) else 0,
+                        if (iData >= 0) c.getString(iData) ?: "" else "",
+                        isAudio = true
                     )
                 }
             }
@@ -100,6 +142,45 @@ class Prefs(ctx: Context) {
     fun recents(): List<String> =
         try { JSONArray(p.getString("recents", "[]")).let { a -> List(a.length()) { a.getString(it) } } }
         catch (_: Exception) { emptyList() }
+    // ---- v1.2.0: grid, privacy, playlists, customise ----
+    var gridView: Boolean get() = p.getBoolean("grid", false); set(v) = p.edit().putBoolean("grid", v).apply()
+    var privacyPin: String get() = p.getString("privpin", "")!!; set(v) = p.edit().putString("privpin", v).apply()
+    fun hiddenUris(): Set<String> = p.getStringSet("hidden", emptySet()) ?: emptySet()
+    fun setHidden(uri: String, hide: Boolean) {
+        val s = hiddenUris().toMutableSet()
+        if (hide) s.add(uri) else s.remove(uri)
+        p.edit().putStringSet("hidden", s).apply()
+    }
+    /** PIN reset path: clears PIN and unhides everything (no data loss). */
+    fun resetPrivacy() { p.edit().remove("privpin").remove("hidden").apply() }
+    fun quickActions(): List<QuickAction> = parseQuickActions(p.getStringSet("quick", null))
+    fun setQuickActions(actions: List<QuickAction>) =
+        p.edit().putStringSet("quick", actions.map { it.name }.toSet()).apply()
+
+    fun playlists(): List<Playlist> = try {
+        val a = JSONArray(p.getString("playlists", "[]"))
+        List(a.length()) { i ->
+            val o = a.getJSONObject(i); val u = o.getJSONArray("uris")
+            Playlist(o.getString("name"), List(u.length()) { u.getString(it) })
+        }
+    } catch (_: Exception) { emptyList() }
+    private fun savePlaylists(list: List<Playlist>) {
+        val a = JSONArray()
+        list.forEach { pl -> a.put(JSONObject().put("name", pl.name)
+            .put("uris", JSONArray(pl.uris))) }
+        p.edit().putString("playlists", a.toString()).apply()
+    }
+    fun createPlaylist(name: String): Boolean {
+        val n = name.trim(); if (n.isEmpty()) return false
+        val list = playlists(); if (list.any { it.name == n }) return false
+        savePlaylists(list + Playlist(n, emptyList())); return true
+    }
+    fun deletePlaylist(name: String) = savePlaylists(playlists().filter { it.name != name })
+    fun addToPlaylist(name: String, uri: String) = savePlaylists(playlists().map {
+        if (it.name == name) it.copy(uris = playlistAdd(it.uris, uri)) else it })
+    fun removeFromPlaylist(name: String, uri: String) = savePlaylists(playlists().map {
+        if (it.name == name) it.copy(uris = playlistRemove(it.uris, uri)) else it })
+
     fun addRecent(uri: String) {
         val l = (listOf(uri) + recents().filter { it != uri }).take(50)
         p.edit().putString("recents", JSONArray(l).toString()).apply()

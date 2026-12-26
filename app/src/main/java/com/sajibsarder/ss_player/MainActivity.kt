@@ -19,6 +19,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -156,6 +158,18 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<VideoItem?>(null) }
     var fileMsg by remember { mutableStateOf("") }
+    // v1.2.0 library sections
+    var section by remember { mutableStateOf<String?>(null) }
+    var audioFiles by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var audioLoading by remember { mutableStateOf(false) }
+    var hidden by remember { mutableStateOf(prefs.hiddenUris()) }
+    var playlists by remember { mutableStateOf(prefs.playlists()) }
+    var playlistTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var pinInput by remember { mutableStateOf("") }
+    var privacyUnlocked by remember { mutableStateOf(false) }
+    var pinMsg by remember { mutableStateOf("") }
+    var grid by remember { mutableStateOf(prefs.gridView) }
     val scope = rememberCoroutineScope()
     suspend fun refresh() { loading = true; videos = Library.scan(ctx); loading = false }
     val writeLauncher = rememberLauncherForActivityResult(
@@ -169,6 +183,39 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
 
     LaunchedEffect(granted) { if (granted) refresh() else loading = false }
+    val audioPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+    var audioGranted by remember { mutableStateOf(
+        ContextCompat.checkSelfPermission(ctx, audioPermission) == PackageManager.PERMISSION_GRANTED) }
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { audioGranted = it }
+    LaunchedEffect(section, audioGranted) {
+        if (section == "music" && audioGranted) {
+            audioLoading = true; audioFiles = Library.scanAudio(ctx); audioLoading = false
+        }
+    }
+    fun shareVideo(v: VideoItem) {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = if (v.isAudio) "audio/*" else "video/*"
+                putExtra(Intent.EXTRA_STREAM, v.uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(send, "SS Share"))
+        } catch (e: Exception) { fileMsg = "Share failed: ${e.message}" }
+    }
+    fun shareApp() {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT,
+                    "SS Player — free Android video player\n" +
+                    "https://github.com/sajibsarder109/ss-player/releases")
+            }
+            ctx.startActivity(Intent.createChooser(send, "SS Share"))
+        } catch (e: Exception) { fileMsg = "Share failed: ${e.message}" }
+    }
+    val visibleVideos = videos.filter { !hidden.contains(it.uri.toString()) }
     LaunchedEffect(Unit) {
         val now = System.currentTimeMillis()
         if (now - prefs.lastUpdateCheck > 24 * 3600_000L) {
@@ -190,6 +237,19 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
 
     GlassBackground(themeIdx) {
         Scaffold(containerColor = Color.Transparent,
+            floatingActionButton = {
+                val last = visibleVideos.firstOrNull { it.uri.toString() == prefs.lastWatched }
+                if (section == null && tab != Tab.SETTINGS && last != null) {
+                    FloatingActionButton(
+                        onClick = { onPlay(listOf(last), 0) },
+                        shape = CircleShape,
+                        modifier = Modifier.size(72.dp)) {
+                        Icon(Icons.Filled.PlayArrow,
+                            tr(bn, "Resume last played", "শেষ ভিডিও চালান"),
+                            modifier = Modifier.size(40.dp))
+                    }
+                }
+            },
             bottomBar = {
                 NavigationBar(containerColor = pal.nav.copy(alpha = 0.92f)) {
                     listOf(
@@ -213,6 +273,10 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                     IconButton(onClick = { scope.launch { refresh() } }) {
                         Icon(Icons.Filled.Refresh, "Refresh", tint = ink)
                     }
+                    IconButton(onClick = { grid = !grid; prefs.gridView = grid }) {
+                        Icon(if (grid) Icons.Filled.ViewList else Icons.Filled.GridView,
+                            "List/Grid", tint = ink)
+                    }
                     var sortMenu by remember { mutableStateOf(false) }
                     Box {
                         IconButton(onClick = { sortMenu = true }) {
@@ -233,6 +297,24 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         shape = RoundedCornerShape(16.dp), singleLine = true)
                     Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)) {
+                        FilterChip(selected = section == "music",
+                            onClick = { section = if (section == "music") null else "music" },
+                            label = { Text("🎵 " + tr(bn, "Music", "মিউজিক")) },
+                            modifier = Modifier.padding(end = 6.dp))
+                        FilterChip(selected = section == "privacy",
+                            onClick = { section = if (section == "privacy") null else "privacy" },
+                            label = { Text("🔒 " + tr(bn, "Privacy", "প্রাইভেসি")) },
+                            modifier = Modifier.padding(end = 6.dp))
+                        FilterChip(selected = false, onClick = { shareApp() },
+                            label = { Text("↗ SS Share") },
+                            modifier = Modifier.padding(end = 6.dp))
+                        FilterChip(selected = section == "playlists",
+                            onClick = { section = if (section == "playlists") null else "playlists" },
+                            label = { Text("☰ " + tr(bn, "Video Playlist", "ভিডিও প্লেলিস্ট")) })
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
                 when {
                     !granted -> Column(Modifier.padding(24.dp)) {
@@ -244,6 +326,204 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                         }
                     }
                     loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                    section == "music" -> {
+                        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { section = null }) {
+                                Icon(Icons.Filled.ArrowBack, "Back", tint = ink) }
+                            Text(tr(bn, "Music", "মিউজিক"), color = ink, fontSize = 18.sp)
+                        }
+                        when {
+                            !audioGranted -> Column(Modifier.padding(24.dp)) {
+                                Text(tr(bn, "Allow audio access to show music.",
+                                    "মিউজিক দেখাতে অডিও অ্যাক্সেস দিন।"), color = ink)
+                                Spacer(Modifier.height(12.dp))
+                                Button(onClick = { audioPermLauncher.launch(audioPermission) }) {
+                                    Text(tr(bn, "Allow", "অনুমতি দিন")) }
+                            }
+                            audioLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                                CircularProgressIndicator() }
+                            audioFiles.isEmpty() -> Text(
+                                tr(bn, "No audio files found.", "কোনো অডিও ফাইল পাওয়া যায়নি।"),
+                                color = ink, modifier = Modifier.padding(24.dp))
+                            else -> LazyColumn(Modifier.padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                itemsIndexed(audioFiles) { idx, a ->
+                                    GlassCard(Modifier.fillMaxWidth()
+                                        .clickable { onPlay(audioFiles, idx) }, light = pal.light) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.MusicNote, null,
+                                                tint = Color(0xFF7DD3FC), modifier = Modifier.size(36.dp))
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(a.title, color = ink, maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis)
+                                                Text(a.folder + " • " + formatDuration(a.durationMs),
+                                                    color = ink.copy(alpha = 0.7f), fontSize = 12.sp)
+                                            }
+                                            IconButton(onClick = { shareVideo(a) }) {
+                                                Icon(Icons.Filled.Share, "SS Share", tint = ink) }
+                                        }
+                                    }
+                                }
+                                item { Spacer(Modifier.height(80.dp)) }
+                            }
+                        }
+                    }
+                    section == "privacy" -> {
+                        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { section = null; privacyUnlocked = false; pinInput = "" }) {
+                                Icon(Icons.Filled.ArrowBack, "Back", tint = ink) }
+                            Text(tr(bn, "Privacy", "প্রাইভেসি"), color = ink, fontSize = 18.sp)
+                        }
+                        Column(Modifier.padding(horizontal = 16.dp)
+                            .verticalScroll(rememberScrollState())) {
+                            Text(tr(bn,
+                                "Hidden videos disappear from SS Player library only. Files stay in device storage and other apps can still see them.",
+                                "লুকানো ভিডিও শুধু SS Player লাইব্রেরি থেকে সরে যাবে। ফাইল ডিভাইসেই থাকবে, অন্য অ্যাপ দেখতে পাবে।"),
+                                color = ink.copy(alpha = 0.85f), fontSize = 13.sp)
+                            Spacer(Modifier.height(12.dp))
+                            if (prefs.privacyPin.isEmpty()) {
+                                Text(tr(bn, "Set a PIN (at least 4 digits)",
+                                    "PIN সেট করুন (কমপক্ষে ৪ সংখ্যা)"), color = ink)
+                                OutlinedTextField(value = pinInput,
+                                    onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(8) },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(8.dp))
+                                Button(enabled = pinInput.length >= 4, onClick = {
+                                    prefs.privacyPin = pinInput; pinInput = ""
+                                    privacyUnlocked = true; pinMsg = "" }) {
+                                    Text(tr(bn, "Set PIN", "PIN সেট করুন")) }
+                            } else if (!privacyUnlocked) {
+                                OutlinedTextField(value = pinInput,
+                                    onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(8) },
+                                    placeholder = { Text("PIN") }, singleLine = true,
+                                    modifier = Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick = {
+                                    if (pinInput == prefs.privacyPin) {
+                                        privacyUnlocked = true; pinInput = ""; pinMsg = ""
+                                    } else pinMsg = tr(bn, "Wrong PIN.", "ভুল PIN।")
+                                }) { Text(tr(bn, "Unlock", "খুলুন")) }
+                                Spacer(Modifier.height(16.dp))
+                                TextButton(onClick = {
+                                    prefs.resetPrivacy(); hidden = prefs.hiddenUris()
+                                    pinInput = ""; pinMsg = tr(bn,
+                                        "PIN reset. All videos are back in the library.",
+                                        "PIN রিসেট হয়েছে। সব ভিডিও লাইব্রেরিতে ফিরেছে।")
+                                }) { Text(tr(bn, "Forgot PIN? Reset (unhides all videos)",
+                                    "PIN ভুলে গেছেন? রিসেট (সব ভিডিও ফিরবে)")) }
+                            } else {
+                                val hiddenVideos = videos.filter { hidden.contains(it.uri.toString()) }
+                                if (hiddenVideos.isEmpty()) Text(
+                                    tr(bn, "No hidden videos. Use a video's ⋮ menu → Hide.",
+                                        "লুকানো ভিডিও নেই। ভিডিওর ⋮ মেনু → Hide করুন।"), color = ink)
+                                hiddenVideos.forEach { v ->
+                                    GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                        light = pal.light) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(v.title, color = ink, maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis)
+                                                Text(formatDuration(v.durationMs),
+                                                    color = ink.copy(alpha = 0.7f), fontSize = 12.sp)
+                                            }
+                                            TextButton(onClick = {
+                                                onPlay(listOf(v), 0) }) {
+                                                Text(tr(bn, "Play", "চালান")) }
+                                            TextButton(onClick = {
+                                                prefs.setHidden(v.uri.toString(), false)
+                                                hidden = prefs.hiddenUris() }) {
+                                                Text(tr(bn, "Unhide", "ফেরান")) }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(value = pinInput,
+                                    onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(8) },
+                                    placeholder = { Text(tr(bn, "New PIN", "নতুন PIN")) },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Row {
+                                    Button(enabled = pinInput.length >= 4, onClick = {
+                                        prefs.privacyPin = pinInput; pinInput = ""
+                                        pinMsg = tr(bn, "PIN changed.", "PIN বদল হয়েছে।") }) {
+                                        Text(tr(bn, "Change PIN", "PIN বদলান")) }
+                                    Spacer(Modifier.width(8.dp))
+                                    TextButton(onClick = { privacyUnlocked = false }) {
+                                        Text(tr(bn, "Lock", "লক করুন")) }
+                                }
+                            }
+                            if (pinMsg.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp)); Text(pinMsg, color = ink)
+                            }
+                            Spacer(Modifier.height(80.dp))
+                        }
+                    }
+                    section == "playlists" -> {
+                        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { section = null }) {
+                                Icon(Icons.Filled.ArrowBack, "Back", tint = ink) }
+                            Text(tr(bn, "Video Playlist", "ভিডিও প্লেলিস্ট"), color = ink, fontSize = 18.sp)
+                        }
+                        Column(Modifier.padding(horizontal = 16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = newPlaylistName,
+                                    onValueChange = { newPlaylistName = it },
+                                    placeholder = { Text(tr(bn, "New playlist name",
+                                        "নতুন প্লেলিস্টের নাম")) },
+                                    singleLine = true, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(8.dp))
+                                Button(enabled = newPlaylistName.isNotBlank(), onClick = {
+                                    if (prefs.createPlaylist(newPlaylistName)) {
+                                        playlists = prefs.playlists(); newPlaylistName = ""
+                                    } else fileMsg = tr(bn, "Playlist already exists.",
+                                        "এই নামে প্লেলিস্ট আছে।")
+                                }) { Text(tr(bn, "Create", "তৈরি")) }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            if (playlists.isEmpty()) Text(
+                                tr(bn, "No playlists yet. Create one, then add videos from ⋮ menu.",
+                                    "প্লেলিস্ট নেই। তৈরি করে ⋮ মেনু থেকে ভিডিও যোগ করুন।"), color = ink)
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(playlists) { pl ->
+                                    val items = pl.uris.mapNotNull { u ->
+                                        videos.firstOrNull { it.uri.toString() == u } }
+                                    GlassCard(Modifier.fillMaxWidth(), light = pal.light) {
+                                        Column {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(pl.name, color = ink, fontSize = 16.sp)
+                                                    Text("${items.size} ${tr(bn,"videos","ভিডিও")}",
+                                                        color = ink.copy(alpha = 0.7f), fontSize = 12.sp)
+                                                }
+                                                Button(enabled = items.isNotEmpty(),
+                                                    onClick = { onPlay(items, 0) }) {
+                                                    Icon(Icons.Filled.PlayArrow, null)
+                                                    Text(tr(bn, "Play all", "সব চালান")) }
+                                                IconButton(onClick = {
+                                                    prefs.deletePlaylist(pl.name)
+                                                    playlists = prefs.playlists() }) {
+                                                    Icon(Icons.Filled.Delete, "Delete playlist", tint = ink) }
+                                            }
+                                            items.forEach { v ->
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(v.title, color = ink, maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                            .clickable { onPlay(items, items.indexOf(v)) }
+                                                            .padding(vertical = 4.dp))
+                                                    IconButton(onClick = {
+                                                        prefs.removeFromPlaylist(pl.name, v.uri.toString())
+                                                        playlists = prefs.playlists() }) {
+                                                        Icon(Icons.Filled.Close, "Remove", tint = ink) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item { Spacer(Modifier.height(80.dp)) }
+                            }
+                        }
+                    }
                     tab == Tab.SETTINGS -> SettingsTab(prefs, themeIdx, onThemeChange,
                         onCheckUpdate = {
                             scope.launch {
@@ -255,7 +535,7 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                             }
                         }, updateMsg = updateMsg)
                     tab == Tab.FOLDERS && folder == null -> {
-                        val folders = videos.groupBy { it.folder }.entries
+                        val folders = visibleVideos.groupBy { it.folder }.entries
                             .sortedBy { it.key.lowercase() }
                         LazyColumn(Modifier.padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -265,12 +545,19 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                         Icon(Icons.Filled.Folder, null, tint = Color(0xFF7DD3FC),
                                             modifier = Modifier.size(40.dp))
                                         Spacer(Modifier.width(12.dp))
-                                        Column {
+                                        Column(Modifier.weight(1f)) {
                                             Text(name, color = ink, maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis)
                                             Text("${list.size} ${tr(bn,"videos","ভিডিও")}",
                                                 color = ink.copy(alpha = 0.7f), fontSize = 12.sp)
                                         }
+                                        val newCount = list.count { v -> isNewVideo(v.dateModified,
+                                            System.currentTimeMillis(),
+                                            prefs.watchedUris().contains(v.uri.toString())) }
+                                        if (newCount > 0) Text("$newCount", color = Color.White,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.background(Color(0xFFDC2626), CircleShape)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp))
                                     }
                                 }
                             }
@@ -278,11 +565,11 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                     }
                     else -> {
                         val base = when {
-                            folder != null -> videos.filter { it.folder == folder }
+                            folder != null -> visibleVideos.filter { it.folder == folder }
                             tab == Tab.RECENT -> prefs.recents().mapNotNull { r ->
-                                videos.firstOrNull { it.uri.toString() == r } }
-                            tab == Tab.FAVORITES -> videos.filter { favs.contains(it.uri.toString()) }
-                            else -> videos
+                                visibleVideos.firstOrNull { it.uri.toString() == r } }
+                            tab == Tab.FAVORITES -> visibleVideos.filter { favs.contains(it.uri.toString()) }
+                            else -> visibleVideos
                         }
                         val list = sorted(base)
                         if (folder != null) {
@@ -297,7 +584,20 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                             Text(tr(bn, "No videos found.", "কোনো ভিডিও পাওয়া যায়নি।"),
                                 color = ink.copy(alpha = 0.8f), modifier = Modifier.padding(24.dp))
                         }
-                        LazyColumn(Modifier.padding(horizontal = 16.dp),
+                        if (grid) {
+                            LazyVerticalGrid(columns = GridCells.Fixed(2),
+                                Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                itemsIndexed(list) { idx, v ->
+                                    VideoGridItem(v, ink, pal.light,
+                                        isNew = isNewVideo(v.dateModified, System.currentTimeMillis(),
+                                            prefs.watchedUris().contains(v.uri.toString())),
+                                        onClick = { onPlay(list, idx) })
+                                }
+                                item { Spacer(Modifier.height(80.dp)) }
+                            }
+                        } else LazyColumn(Modifier.padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(list) { idx, v ->
                                 VideoRow(v, favs.contains(v.uri.toString()), ink, pal.light,
@@ -309,7 +609,12 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                     onClick = { onPlay(list, idx) },
                                     onFav = { prefs.toggleFavorite(v.uri.toString()); favs = prefs.favorites() },
                                     onRename = { renameTarget = v; renameText = v.title },
-                                    onDelete = { deleteTarget = v })
+                                    onDelete = { deleteTarget = v },
+                                    onShare = { shareVideo(v) },
+                                    onHide = { prefs.setHidden(v.uri.toString(), true)
+                                        hidden = prefs.hiddenUris()
+                                        fileMsg = tr(bn, "Hidden in Privacy.", "প্রাইভেসিতে লুকানো হয়েছে।") },
+                                    onAddPlaylist = { playlistTarget = v })
                             }
                             item { Spacer(Modifier.height(16.dp)) }
                         }
@@ -397,6 +702,38 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(tr(bn, "Cancel", "বাতিল")) } })
     }
+    playlistTarget?.let { v ->
+        AlertDialog(onDismissRequest = { playlistTarget = null },
+            title = { Text(tr(bn, "Add to playlist", "প্লেলিস্টে যোগ করুন")) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (playlists.isEmpty()) Text(tr(bn, "No playlists yet.",
+                    "প্লেলিস্ট নেই।"))
+                playlists.forEach { pl ->
+                    TextButton(onClick = {
+                        prefs.addToPlaylist(pl.name, v.uri.toString())
+                        playlists = prefs.playlists(); playlistTarget = null
+                        fileMsg = tr(bn, "Added to ${pl.name}.", "${pl.name} এ যোগ হয়েছে।")
+                    }) { Text(pl.name + " (${pl.uris.size})") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        placeholder = { Text(tr(bn, "New playlist", "নতুন প্লেলিস্ট")) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(enabled = newPlaylistName.isNotBlank(), onClick = {
+                        if (prefs.createPlaylist(newPlaylistName)) {
+                            prefs.addToPlaylist(newPlaylistName.trim(), v.uri.toString())
+                            playlists = prefs.playlists(); newPlaylistName = ""
+                            playlistTarget = null
+                        } else fileMsg = tr(bn, "Playlist already exists.",
+                            "এই নামে প্লেলিস্ট আছে।")
+                    }) { Text(tr(bn, "Create", "তৈরি")) }
+                }
+            } },
+            dismissButton = { TextButton(onClick = { playlistTarget = null }) {
+                Text(tr(bn, "Cancel", "বাতিল")) } },
+            confirmButton = {})
+    }
     update?.let { u ->
         AlertDialog(onDismissRequest = { update = null },
             title = { Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}") },
@@ -432,7 +769,8 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
 @Composable
 fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
     isNew: Boolean, finished: Boolean, lastWatched: Boolean, progress: Float,
-    onClick: () -> Unit, onFav: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+    onClick: () -> Unit, onFav: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit,
+    onShare: () -> Unit = {}, onHide: () -> Unit = {}, onAddPlaylist: () -> Unit = {}) {
     val ctx = LocalContext.current
     var thumb by remember(v.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(v.id) {
@@ -491,6 +829,12 @@ fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
                     Icon(Icons.Filled.MoreVert, "More", tint = ink.copy(alpha = 0.8f))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("SS Share") },
+                        onClick = { menu = false; onShare() })
+                    DropdownMenuItem(text = { Text("Add to playlist") },
+                        onClick = { menu = false; onAddPlaylist() })
+                    DropdownMenuItem(text = { Text("Hide (Privacy)") },
+                        onClick = { menu = false; onHide() })
                     DropdownMenuItem(text = { Text("Rename") },
                         onClick = { menu = false; onRename() })
                     DropdownMenuItem(text = { Text("Delete") },
@@ -592,5 +936,46 @@ fun SettingSwitch(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f))
         Switch(checked = value, onCheckedChange = onChange)
+    }
+}
+
+
+@Composable
+fun VideoGridItem(v: VideoItem, ink: Color, light: Boolean, isNew: Boolean,
+    onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    var thumb by remember(v.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(v.id) {
+        thumb = withContext(Dispatchers.IO) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29)
+                    ctx.contentResolver.loadThumbnail(v.uri, Size(320, 180), null)
+                else MediaStore.Video.Thumbnails.getThumbnail(
+                    ctx.contentResolver, v.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+            } catch (_: Exception) { null }
+        }
+    }
+    GlassCard(Modifier.fillMaxWidth().clickable { onClick() }, light = light) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.4f))) {
+                thumb?.let {
+                    Image(it.asImageBitmap(), null, Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop)
+                } ?: Icon(Icons.Filled.Movie, null, tint = ink,
+                    modifier = Modifier.align(Alignment.Center))
+                if (isNew) Text("NEW", color = Color.White, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopStart)
+                        .background(Color(0xFFDC2626), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp))
+                Text(formatDuration(v.durationMs), color = Color.White, fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(v.title, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontSize = 13.sp)
+        }
     }
 }
