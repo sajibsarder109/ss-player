@@ -429,9 +429,13 @@ fun PlayerScreen(
         if (Build.VERSION.SDK_INT < 26) {
             hud = "Screenshot needs Android 8 or newer"; return
         }
+        val surfaceView = view.videoSurfaceView as? android.view.SurfaceView
+        if (surfaceView == null) {
+            hud = "Screenshot failed: no video surface"; return
+        }
         try {
             val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-            PixelCopy.request(view, bmp, { result ->
+            PixelCopy.request(surfaceView, bmp, { result ->
                 if (result != PixelCopy.SUCCESS) {
                     hud = "Screenshot failed (PixelCopy $result)"
                 } else scope.launch(kotlinx.coroutines.Dispatchers.IO) {
