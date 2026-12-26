@@ -559,76 +559,106 @@ fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize().onSizeChanged { viewSize = it }
         )
-        // Gesture layer
-        Box(Modifier.fillMaxSize()
-            .pointerInput(locked, prefs.gestures) {
-                if (locked || !prefs.gestures) return@pointerInput
-                var mode = 0; var startXFraction = 0.5f
-                var startLevel = 0f; var startPos = 0L; var totalDx = 0f; var totalDy = 0f
-                detectDragGestures(
-                    onDragStart = { off ->
-                        totalDx = 0f; totalDy = 0f; startPos = player.currentPosition
-                        mode = 0
-                        startXFraction = if (size.width > 0) off.x / size.width else 0.5f
-                        startLevel = if (startXFraction < 0.4f) {
-                            val b = activity.window.attributes.screenBrightness
-                            if (b < 0) 0.5f else b
-                        } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
-                    },
-                    onDrag = { change, drag ->
-                        change.consume(); totalDx += drag.x; totalDy += drag.y
-                        // Direction locks once clear: horizontal = seek forward/back,
-                        // left vertical = brightness, right vertical = volume.
-                        if (mode == 0) mode = gestureMode(startXFraction, totalDx, totalDy)
-                        when (mode) {
-                            1 -> {
-                                val lvl = levelFromDrag(startLevel, totalDy, size.height.toFloat())
-                                val lp = activity.window.attributes; lp.screenBrightness = lvl; activity.window.attributes = lp
-                                hud = "☀ ${(lvl*100).toInt()}%"
-                            }
-                            2 -> {
-                                val lvl = levelFromDrag(startLevel, totalDy, size.height.toFloat())
-                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, (lvl*maxVol).toInt(), 0)
-                                hud = "🔊 ${(lvl*100).toInt()}%"
-                            }
-                            3 -> {
-                                val delta = seekDeltaMs(totalDx, size.width.toFloat(), duration)
-                                hud = "${formatDuration((startPos+delta).coerceIn(0, duration))} (${if (delta>=0) "+" else ""}${delta/1000}s)"
-                            }
-                            else -> { /* direction not clear yet, or centre vertical: nothing */ }
+        // Gesture layer: ONE detector for everything. Separate drag/tap/transform
+        // detectors consumed each other's movement, so swipes did nothing.
+        // Right vertical = volume, left vertical = brightness,
+        // horizontal = seek, pinch = zoom, tap = controls, double-tap = +/-10s.
+        // Speed is the 1X button only.
+        Box(Modifier.fillMaxSize().pointerInput(locked, prefs.gestures) {
+            if (locked || !prefs.gestures) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startXFraction = if (size.width > 0) down.position.x / size.width else 0.5f
+                val startPos = player.currentPosition
+                val startLevel = if (startXFraction < 0.4f) {
+                    val b = activity.window.attributes.screenBrightness
+                    if (b < 0) 0.5f else b
+                } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
+                var mode = 0; var totalDx = 0f; var totalDy = 0f
+                var last = down.position; var pinch = false
+                var pinchStart = 0f; val startZoom = zoom
+                var upTime = down.uptimeMillis
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.isEmpty()) {
+                        upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
+                        break
+                    }
+                    if (pressed.size >= 2) {
+                        pinch = true
+                        val d = (pressed[0].position - pressed[1].position).getDistance()
+                        if (pinchStart == 0f) pinchStart = d
+                        else if (pinchStart > 0f) {
+                            zoom = clampZoom(startZoom * d / pinchStart)
+                            hud = "${zoomPercent(zoom)}%"
                         }
-                    },
-                    onDragEnd = {
-                        if (mode == 3) {
-                            val delta = seekDeltaMs(totalDx, size.width.toFloat(), duration)
-                            player.seekTo((startPos + delta).coerceIn(0, duration))
+                        pressed.forEach { it.consume() }
+                        continue
+                    }
+                    if (pinch) { pressed.forEach { it.consume() }; continue }
+                    val change = pressed[0]
+                    val delta = change.position - last
+                    last = change.position
+                    totalDx += delta.x; totalDy += delta.y
+                    if (mode == 0) mode = gestureMode(startXFraction, totalDx, totalDy)
+                    when (mode) {
+                        1 -> {
+                            val lvl = levelFromDrag(startLevel, totalDy, size.height.toFloat())
+                            val lp = activity.window.attributes
+                            lp.screenBrightness = lvl; activity.window.attributes = lp
+                            hud = "☀ ${(lvl * 100).toInt()}%"
+                        }
+                        2 -> {
+                            val lvl = levelFromDrag(startLevel, totalDy, size.height.toFloat())
+                            audio.setStreamVolume(
+                                AudioManager.STREAM_MUSIC, (lvl * maxVol).toInt(), 0)
+                            hud = "🔊 ${(lvl * 100).toInt()}%"
+                        }
+                        3 -> {
+                            val d = seekDeltaMs(totalDx, size.width.toFloat(), duration)
+                            hud = "${formatDuration((startPos + d).coerceIn(0, duration))} " +
+                                "(${if (d >= 0) "+" else ""}${d / 1000}s)"
                         }
                     }
-                )
-            }
-            .pointerInput(locked) {
-                detectTapGestures(
-                    onTap = { if (!locked) controls = !controls },
-                    onDoubleTap = { off ->
-                        if (!locked) {
-                            if (off.x < size.width / 2) { player.seekBack(); hud = "-10s" }
-                            else { player.seekForward(); hud = "+10s" }
+                    change.consume()
+                }
+                val moved = maxOf(kotlin.math.abs(totalDx), kotlin.math.abs(totalDy))
+                when {
+                    pinch -> { }
+                    mode == 3 -> {
+                        val d = seekDeltaMs(totalDx, size.width.toFloat(), duration)
+                        player.seekTo((startPos + d).coerceIn(0, duration))
+                    }
+                    moved < 24f && upTime - down.uptimeMillis < 400 -> {
+                        // Tap, unless a second tap follows quickly (double-tap seek).
+                        val second = kotlinx.coroutines.withTimeoutOrNull(300) {
+                            awaitFirstDown(requireUnconsumed = false)
                         }
-                    },
-                    // Speed is the 1X button only; long-press does not change it.
-                    onPress = { tryAwaitRelease() }
-                )
-            }
-            .pointerInput(locked) {
-                // Pinch zoom only. Vertical swipe is brightness/volume, never speed.
-                detectTransformGestures { _, _, gestureZoom, _ ->
-                    if (!locked && kotlin.math.abs(gestureZoom - 1f) > 0.01f) {
-                        zoom = clampZoom(zoom * gestureZoom)
-                        hud = "${zoomPercent(zoom)}%"
+                        if (second == null) {
+                            controls = !controls
+                        } else {
+                            var secondMoved = 0f; var secondLast = second.position
+                            while (true) {
+                                val e = awaitPointerEvent()
+                                val pr = e.changes.filter { it.pressed }
+                                if (pr.isEmpty()) break
+                                secondMoved += (pr[0].position - secondLast).getDistance()
+                                secondLast = pr[0].position
+                                pr.forEach { it.consume() }
+                            }
+                            if (secondMoved < 48f) {
+                                if (second.position.x < size.width / 2) {
+                                    player.seekBack(); hud = "-10s"
+                                } else {
+                                    player.seekForward(); hud = "+10s"
+                                }
+                            }
+                        }
                     }
                 }
             }
-        )
+        })
         if (nightMode) {
             Box(Modifier.fillMaxSize().background(Color(0xFF2A1503).copy(alpha = 0.45f)))
         }

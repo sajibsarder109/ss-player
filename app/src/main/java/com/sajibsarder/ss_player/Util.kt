@@ -3,7 +3,7 @@ package com.sajibsarder.ss_player
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-const val APP_VERSION = "1.2.1"
+const val APP_VERSION = "1.2.2"
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
