@@ -778,6 +778,19 @@ fun PlayerScreen(
                     Spacer(Modifier.weight(1f))
                     if (sleepRemainingSec > 0) Text("💤 ${sleepRemainingLabel(sleepRemainingSec)}",
                         color = Color.White, fontSize = 12.sp)
+                    IconButton(onClick = {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9)).build()
+                            activity.enterPictureInPictureMode(params)
+                        } else hud = "PiP needs Android 8 or newer"
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.PictureInPictureAlt, "PiP", tint = Color.White,
+                            modifier = Modifier.size(20.dp)) }
+                    IconButton(onClick = { cycleRotation() },
+                        modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.ScreenRotation, "Rotate", tint = Color.White,
+                            modifier = Modifier.size(20.dp)) }
                     IconButton(onClick = { expandedActions = !expandedActions }) {
                         Icon(if (expandedActions) Icons.Filled.KeyboardArrowUp
                             else Icons.Filled.KeyboardArrowRight,
@@ -814,37 +827,42 @@ fun PlayerScreen(
                         }
                     }
                 }
+                // Minimal centre controls like YouTube: prev / play / next
+                // in small dark circles. No +/-10s buttons (double-tap/swipe seek).
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { locked = true; controls = false; kidsProgress = 0 }) {
-                        Icon(Icons.Filled.LockOpen, "Lock", tint = Color.White, modifier = Modifier.size(30.dp))
+                    Box(Modifier.size(44.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        .clickable { player.seekToPreviousMediaItem() },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.SkipPrevious, "Previous", tint = Color.White,
+                            modifier = Modifier.size(22.dp))
                     }
-                    IconButton(onClick = { player.seekToPreviousMediaItem() }) {
-                        Icon(Icons.Filled.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(36.dp))
-                    }
-                    IconButton(onClick = { player.seekBack() }) {
-                        Icon(Icons.Filled.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(40.dp))
-                    }
-                    Box(Modifier.combinedClickable(
-                        onClick = { if (playing) player.pause() else player.play() },
-                        onLongClick = {
-                            prefs.backgroundAudio = true
-                            hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
-                            player.play(); activity.moveTaskToBack(true)
-                        })) {
+                    Spacer(Modifier.width(36.dp))
+                    Box(Modifier.size(56.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
+                        .combinedClickable(
+                            onClick = { if (playing) player.pause() else player.play() },
+                            onLongClick = {
+                                prefs.backgroundAudio = true
+                                hud = tr(bn, "Background play on", "ব্যাকগ্রাউন্ড প্লে চালু")
+                                player.play(); activity.moveTaskToBack(true)
+                            }),
+                        contentAlignment = Alignment.Center) {
                         Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             "Play/Pause (long-press: background play)", tint = Color.White,
-                            modifier = Modifier.size(64.dp).padding(4.dp))
+                            modifier = Modifier.size(30.dp))
                     }
-                    IconButton(onClick = { player.seekForward() }) {
-                        Icon(Icons.Filled.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(40.dp))
-                    }
+                    Spacer(Modifier.width(36.dp))
                     Box {
-                        Box(Modifier.combinedClickable(
-                            onClick = { player.seekToNextMediaItem() },
-                            onLongClick = { showLoopMenu = true })) {
+                        Box(Modifier.size(44.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                            .combinedClickable(
+                                onClick = { player.seekToNextMediaItem() },
+                                onLongClick = { showLoopMenu = true }),
+                            contentAlignment = Alignment.Center) {
                             Icon(Icons.Filled.SkipNext, "Next (long-press: loop/shuffle)",
-                                tint = Color.White, modifier = Modifier.size(44.dp).padding(4.dp))
+                                tint = Color.White, modifier = Modifier.size(22.dp))
                         }
                         DropdownMenu(expanded = showLoopMenu, onDismissRequest = { showLoopMenu = false }) {
                             LoopMode.values().forEach { m ->
@@ -862,38 +880,51 @@ fun PlayerScreen(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.End) {
-                    IconButton(onClick = {
-                        if (Build.VERSION.SDK_INT >= 26) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(16, 9)).build()
-                            activity.enterPictureInPictureMode(params)
-                        } else hud = "PiP needs Android 8 or newer"
-                    }) { Icon(Icons.Filled.PictureInPictureAlt, "PiP", tint = Color.White) }
-                    IconButton(onClick = { cycleRotation() }) {
-                        Icon(Icons.Filled.ScreenRotation, "Rotate", tint = Color.White)
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (showRemaining && duration > 0) "-" + formatDuration(duration - position)
-                        else formatDuration(position),
-                        color = Color.White, fontSize = 12.sp,
-                        modifier = Modifier.clickable { showRemaining = !showRemaining })
-                    Box(Modifier.weight(1f)) {
-                        if (duration > 0) {
-                            LinearProgressIndicator(
-                                progress = { (buffered.toFloat() / duration).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().align(Alignment.Center),
-                                color = Color.White.copy(alpha = 0.35f), trackColor = Color.Transparent)
+                // YouTube-style: time at left, thin red seek bar full width.
+                Text((if (showRemaining && duration > 0) "-" + formatDuration(duration - position)
+                        else formatDuration(position)) + " / " + formatDuration(duration),
+                    color = Color.White, fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 16.dp)
+                        .clickable { showRemaining = !showRemaining })
+                BoxWithConstraints(Modifier.fillMaxWidth().height(28.dp)
+                    .pointerInput(duration) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            fun seekAt(x: Float) {
+                                if (duration > 0 && size.width > 0)
+                                    player.seekTo((x / size.width * duration).toLong()
+                                        .coerceIn(0, duration))
+                            }
+                            seekAt(down.position.x); down.consume()
+                            while (true) {
+                                val e = awaitPointerEvent()
+                                val pr = e.changes.filter { it.pressed }
+                                if (pr.isEmpty()) break
+                                seekAt(pr[0].position.x); pr[0].consume()
+                            }
                         }
-                        Slider(
-                            value = if (duration > 0) position.toFloat() / duration else 0f,
-                            onValueChange = { player.seekTo((it * duration).toLong()) },
-                            modifier = Modifier.fillMaxWidth())
-                    }
-                    Text(formatDuration(duration), color = Color.White, fontSize = 12.sp)
+                    }) {
+                    val frac = if (duration > 0)
+                        (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+                    val bufFrac = if (duration > 0)
+                        (buffered.toFloat() / duration).coerceIn(0f, 1f) else 0f
+                    Box(Modifier.fillMaxWidth().height(2.dp).align(Alignment.Center)
+                        .background(Color.White.copy(alpha = 0.3f)))
+                    Box(Modifier.fillMaxWidth(bufFrac).height(2.dp).align(Alignment.CenterStart)
+                        .background(Color.White.copy(alpha = 0.55f)))
+                    Box(Modifier.fillMaxWidth(frac).height(2.dp).align(Alignment.CenterStart)
+                        .background(Color(0xFF2E7CF6)))
+                    Box(Modifier.size(12.dp).align(Alignment.CenterStart)
+                        .offset(x = (maxWidth * frac) - 6.dp)
+                        .background(Color(0xFF2E7CF6), RoundedCornerShape(6.dp)))
                 }
+            }
+            Box(Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(40.dp)
+                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                .clickable { locked = true; controls = false; kidsProgress = 0 },
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.LockOpen, "Lock", tint = Color.White,
+                    modifier = Modifier.size(20.dp))
             }
         }
     }
