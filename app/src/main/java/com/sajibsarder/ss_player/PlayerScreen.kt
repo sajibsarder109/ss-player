@@ -178,7 +178,6 @@ fun PlayerScreen(
     var subColorIdx by remember { mutableIntStateOf(prefs.subColor) }
     var subBorder by remember { mutableStateOf(prefs.subBorder) }
     var subFont by remember { mutableStateOf<FontFamily?>(null) }
-    var longPressSpeed by remember { mutableStateOf(false) }
     // v1.2.0 state
     var nightMode by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
@@ -564,24 +563,23 @@ fun PlayerScreen(
         Box(Modifier.fillMaxSize()
             .pointerInput(locked, prefs.gestures) {
                 if (locked || !prefs.gestures) return@pointerInput
-                var mode = 0; var startLevel = 0f; var startPos = 0L; var totalDx = 0f; var totalDy = 0f
+                var mode = 0; var startXFraction = 0.5f
+                var startLevel = 0f; var startPos = 0L; var totalDx = 0f; var totalDy = 0f
                 detectDragGestures(
                     onDragStart = { off ->
                         totalDx = 0f; totalDy = 0f; startPos = player.currentPosition
-                        mode = when {
-                            off.x < size.width * 0.4f -> 1
-                            off.x > size.width * 0.6f -> 2
-                            else -> 3
-                        }
-                        startLevel = if (mode == 1) {
+                        mode = 0
+                        startXFraction = if (size.width > 0) off.x / size.width else 0.5f
+                        startLevel = if (startXFraction < 0.4f) {
                             val b = activity.window.attributes.screenBrightness
                             if (b < 0) 0.5f else b
                         } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
                     },
                     onDrag = { change, drag ->
                         change.consume(); totalDx += drag.x; totalDy += drag.y
-                        // horizontal dominant -> seek
-                        if (kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 1.5f && kotlin.math.abs(totalDx) > 40) mode = 3
+                        // Direction locks once clear: horizontal = seek forward/back,
+                        // left vertical = brightness, right vertical = volume.
+                        if (mode == 0) mode = gestureMode(startXFraction, totalDx, totalDy)
                         when (mode) {
                             1 -> {
                                 val lvl = levelFromDrag(startLevel, totalDy, size.height.toFloat())
@@ -593,10 +591,11 @@ fun PlayerScreen(
                                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, (lvl*maxVol).toInt(), 0)
                                 hud = "🔊 ${(lvl*100).toInt()}%"
                             }
-                            else -> {
+                            3 -> {
                                 val delta = seekDeltaMs(totalDx, size.width.toFloat(), duration)
                                 hud = "${formatDuration((startPos+delta).coerceIn(0, duration))} (${if (delta>=0) "+" else ""}${delta/1000}s)"
                             }
+                            else -> { /* direction not clear yet, or centre vertical: nothing */ }
                         }
                     },
                     onDragEnd = {
@@ -616,37 +615,16 @@ fun PlayerScreen(
                             else { player.seekForward(); hud = "+10s" }
                         }
                     },
-                    onLongPress = {
-                        if (!locked) {
-                            longPressSpeed = true
-                            player.playbackParameters = PlaybackParameters(2f); hud = "2x"
-                        }
-                    },
-                    onPress = {
-                        tryAwaitRelease()
-                        if (longPressSpeed) {
-                            longPressSpeed = false
-                            player.playbackParameters = PlaybackParameters(speed); hud = speedLabel(speed)
-                        }
-                    }
+                    // Speed is the 1X button only; long-press does not change it.
+                    onPress = { tryAwaitRelease() }
                 )
             }
             .pointerInput(locked) {
-                var speedAccum = 0f
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    if (!locked) {
-                        if (kotlin.math.abs(gestureZoom - 1f) > 0.01f) {
-                            zoom = clampZoom(zoom * gestureZoom)
-                            hud = "${zoomPercent(zoom)}%"
-                        } else if (kotlin.math.abs(pan.y) > 2f) {
-                            // Two-finger vertical swipe: playback speed.
-                            speedAccum += -pan.y
-                            if (kotlin.math.abs(speedAccum) > 120f) {
-                                speed = clampSpeed(speed + if (speedAccum > 0) 0.25f else -0.25f)
-                                player.playbackParameters = PlaybackParameters(speed)
-                                hud = speedLabel(speed); speedAccum = 0f
-                            }
-                        }
+                // Pinch zoom only. Vertical swipe is brightness/volume, never speed.
+                detectTransformGestures { _, _, gestureZoom, _ ->
+                    if (!locked && kotlin.math.abs(gestureZoom - 1f) > 0.01f) {
+                        zoom = clampZoom(zoom * gestureZoom)
+                        hud = "${zoomPercent(zoom)}%"
                     }
                 }
             }

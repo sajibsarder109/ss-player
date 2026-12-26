@@ -3,7 +3,7 @@ package com.sajibsarder.ss_player
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-const val APP_VERSION = "1.2.0"
+const val APP_VERSION = "1.2.1"
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -34,6 +34,22 @@ fun seekDeltaMs(dxPx: Float, widthPx: Float, durationMs: Long): Long {
     if (widthPx <= 0 || durationMs <= 0) return 0
     val span = minOf(durationMs, 600_000L)
     return (dxPx / widthPx * span).roundToLong()
+}
+/**
+ * Player swipe mode, decided once the drag direction is clear:
+ * 0 = undecided/none, 1 = brightness (left side vertical),
+ * 2 = volume (right side vertical), 3 = seek (horizontal, either way).
+ * Speed is never a swipe; it is the 1X button only.
+ */
+fun gestureMode(startXFraction: Float, totalDx: Float, totalDy: Float): Int {
+    val adx = kotlin.math.abs(totalDx); val ady = kotlin.math.abs(totalDy)
+    if (maxOf(adx, ady) < 24f) return 0
+    if (adx > ady) return 3
+    return when {
+        startXFraction < 0.4f -> 1
+        startXFraction > 0.6f -> 2
+        else -> 0
+    }
 }
 /** Vertical drag fraction -> new level 0..1 (drag up increases). */
 fun levelFromDrag(start: Float, dyPx: Float, heightPx: Float): Float {
