@@ -850,11 +850,19 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                         val items = videos.filter { selected.contains(it.uri.toString()) }
                         batchMode = null; batchBusy = true
                         scope.launch {
-                            val done = withContext(Dispatchers.IO) {
-                                items.count { v -> copyVideoTo(ctx, v, dest) } }
+                            // Keep the items whose copy actually succeeded: a
+                            // move must only delete those originals, never one
+                            // whose copy failed (partial copy = data loss).
+                            val copiedItems = withContext(Dispatchers.IO) {
+                                items.filter { v -> copyVideoTo(ctx, v, dest) } }
+                            val done = copiedItems.size
+                            val failed = items.size - done
+                            val failedNote = if (failed > 0) tr(bn,
+                                " $failed failed and kept in place.",
+                                " ${failed}টি হয়নি, আগের জায়গাতেই আছে।") else ""
                             batchBusy = false
                             if (mode == "move" && done > 0) {
-                                val uris = items.map { it.uri }
+                                val uris = copiedItems.map { it.uri }
                                 selected = emptySet()
                                 if (Build.VERSION.SDK_INT >= 30) {
                                     try {
@@ -863,23 +871,23 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                         writeLauncher.launch(IntentSenderRequest
                                             .Builder(pi.intentSender).build())
                                         fileMsg = tr(bn,
-                                            "$done copied to $dest. Allow delete to finish move.",
-                                            "${done}টি $dest-এ কপি হয়েছে। মুভ শেষ করতে ডিলিটের অনুমতি দিন।")
+                                            "$done copied to $dest. Allow delete to finish move.$failedNote",
+                                            "${done}টি $dest-এ কপি হয়েছে। মুভ শেষ করতে ডিলিটের অনুমতি দিন।$failedNote")
                                     } catch (e: Exception) {
                                         fileMsg = "Move: $done copied, delete failed: ${e.message}" }
                                 } else {
                                     withContext(Dispatchers.IO) { uris.forEach { u ->
                                         try { ctx.contentResolver.delete(u, null, null) }
                                         catch (_: Exception) {} } }
-                                    fileMsg = tr(bn, "$done videos moved to $dest.",
-                                        "${done}টি ভিডিও $dest-এ মুভ হয়েছে।")
+                                    fileMsg = tr(bn, "$done videos moved to $dest.$failedNote",
+                                        "${done}টি ভিডিও $dest-এ মুভ হয়েছে।$failedNote")
                                     refresh()
                                 }
                             } else {
                                 selected = emptySet()
                                 fileMsg = if (done > 0) tr(bn,
-                                    "$done videos copied to $dest.",
-                                    "${done}টি ভিডিও $dest-এ কপি হয়েছে।")
+                                    "$done videos copied to $dest.$failedNote",
+                                    "${done}টি ভিডিও $dest-এ কপি হয়েছে।$failedNote")
                                 else tr(bn, "Copy failed.", "কপি হয়নি।")
                                 refresh()
                             }
@@ -1179,12 +1187,17 @@ fun copyVideoTo(ctx: android.content.Context, v: VideoItem, destRel: String): Bo
         val out = ctx.contentResolver.insert(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return false
         val ok = try {
-            ctx.contentResolver.openInputStream(v.uri)?.use { input ->
-                ctx.contentResolver.openOutputStream(out)?.use { output ->
-                    input.copyTo(output, 256 * 1024)
-                } ?: return false
-            } ?: return false
-            true
+            val input = ctx.contentResolver.openInputStream(v.uri)
+            val output = if (input != null)
+                ctx.contentResolver.openOutputStream(out) else null
+            if (input == null || output == null) {
+                try { input?.close() } catch (_: Exception) {}
+                try { output?.close() } catch (_: Exception) {}
+                false
+            } else {
+                input.use { i -> output.use { o -> i.copyTo(o, 256 * 1024) } }
+                true
+            }
         } catch (_: Exception) { false }
         if (!ok) {
             try { ctx.contentResolver.delete(out, null, null) } catch (_: Exception) {}
