@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import androidx.activity.result.IntentSenderRequest
 import android.util.Size
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -160,6 +161,11 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var fileMsg by remember { mutableStateOf("") }
     // v1.2.0 library sections
     var section by remember { mutableStateOf<String?>(null) }
+    // Back gesture steps back inside the app (folder/section -> list)
+    // instead of exiting.
+    BackHandler(enabled = folder != null || section != null) {
+        if (section != null) section = null else folder = null
+    }
     var audioFiles by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var audioLoading by remember { mutableStateOf(false) }
     var hidden by remember { mutableStateOf(prefs.hiddenUris()) }

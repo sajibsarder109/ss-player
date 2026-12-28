@@ -22,6 +22,7 @@ import android.os.Build
 import android.util.Rational
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -151,6 +152,9 @@ fun PlayerScreen(
     var buffered by remember { mutableLongStateOf(0L) }
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
+    // Phone back gesture/button returns to the library, same as the top
+    // back arrow — it must not exit the app. While locked, back is ignored.
+    BackHandler { if (!locked) onBack() }
     var speed by remember { mutableFloatStateOf(1f) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var hud by remember { mutableStateOf("") }
