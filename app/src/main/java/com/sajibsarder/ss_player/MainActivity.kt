@@ -161,15 +161,6 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var fileMsg by remember { mutableStateOf("") }
     // v1.2.0 library sections
     var section by remember { mutableStateOf<String?>(null) }
-    // Back gesture steps back inside the app (folder/section -> list)
-    // instead of exiting.
-    BackHandler(enabled = selected.isNotEmpty() || folder != null || section != null) {
-        when {
-            selected.isNotEmpty() -> selected = emptySet()
-            section != null -> section = null
-            else -> folder = null
-        }
-    }
     var audioFiles by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var audioLoading by remember { mutableStateOf(false) }
     var hidden by remember { mutableStateOf(prefs.hiddenUris()) }
@@ -189,6 +180,16 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
         val u = v.uri.toString()
         selected = if (selected.contains(u)) selected - u else selected + u
     }
+    // Back gesture steps back inside the app (folder/section -> list)
+    // instead of exiting.
+    BackHandler(enabled = selected.isNotEmpty() || folder != null || section != null) {
+        when {
+            selected.isNotEmpty() -> selected = emptySet()
+            section != null -> section = null
+            else -> folder = null
+        }
+    }
+
     val scope = rememberCoroutineScope()
     suspend fun refresh() { loading = true; videos = Library.scan(ctx); loading = false }
     val writeLauncher = rememberLauncherForActivityResult(
@@ -820,7 +821,7 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                 uris.count { u -> try {
                                     ctx.contentResolver.delete(u, null, null) > 0
                                 } catch (_: Exception) { false } } }
-                            fileMsg = tr(bn, "$n videos deleted.", "$nটি ভিডিও মুছে গেছে।")
+                            fileMsg = tr(bn, "$n videos deleted.", "${n}টি ভিডিও মুছে গেছে।")
                             refresh()
                         }
                     }
@@ -863,7 +864,7 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                             .Builder(pi.intentSender).build())
                                         fileMsg = tr(bn,
                                             "$done copied to $dest. Allow delete to finish move.",
-                                            "$doneটি $dest-এ কপি হয়েছে। মুভ শেষ করতে ডিলিটের অনুমতি দিন।")
+                                            "${done}টি $dest-এ কপি হয়েছে। মুভ শেষ করতে ডিলিটের অনুমতি দিন।")
                                     } catch (e: Exception) {
                                         fileMsg = "Move: $done copied, delete failed: ${e.message}" }
                                 } else {
@@ -871,14 +872,14 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                         try { ctx.contentResolver.delete(u, null, null) }
                                         catch (_: Exception) {} } }
                                     fileMsg = tr(bn, "$done videos moved to $dest.",
-                                        "$doneটি ভিডিও $dest-এ মুভ হয়েছে।")
+                                        "${done}টি ভিডিও $dest-এ মুভ হয়েছে।")
                                     refresh()
                                 }
                             } else {
                                 selected = emptySet()
                                 fileMsg = if (done > 0) tr(bn,
                                     "$done videos copied to $dest.",
-                                    "$doneটি ভিডিও $dest-এ কপি হয়েছে।")
+                                    "${done}টি ভিডিও $dest-এ কপি হয়েছে।")
                                 else tr(bn, "Copy failed.", "কপি হয়নি।")
                                 refresh()
                             }
