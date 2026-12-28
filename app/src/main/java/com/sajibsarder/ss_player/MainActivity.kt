@@ -163,8 +163,12 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var section by remember { mutableStateOf<String?>(null) }
     // Back gesture steps back inside the app (folder/section -> list)
     // instead of exiting.
-    BackHandler(enabled = folder != null || section != null) {
-        if (section != null) section = null else folder = null
+    BackHandler(enabled = selected.isNotEmpty() || folder != null || section != null) {
+        when {
+            selected.isNotEmpty() -> selected = emptySet()
+            section != null -> section = null
+            else -> folder = null
+        }
     }
     var audioFiles by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var audioLoading by remember { mutableStateOf(false) }
@@ -176,6 +180,15 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     var privacyUnlocked by remember { mutableStateOf(false) }
     var pinMsg by remember { mutableStateOf("") }
     var grid by remember { mutableStateOf(prefs.gridView) }
+    // Multi-select: long-press a video to start, tap to tick/untick.
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+    var batchMode by remember { mutableStateOf<String?>(null) } // "move" | "copy"
+    var batchBusy by remember { mutableStateOf(false) }
+    fun toggleSelect(v: VideoItem) {
+        val u = v.uri.toString()
+        selected = if (selected.contains(u)) selected - u else selected + u
+    }
     val scope = rememberCoroutineScope()
     suspend fun refresh() { loading = true; videos = Library.scan(ctx); loading = false }
     val writeLauncher = rememberLauncherForActivityResult(
@@ -586,6 +599,39 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                 Text(folder!!, color = ink)
                             }
                         }
+                        if (selected.isNotEmpty()) {
+                            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                light = pal.light) {
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { selected = emptySet() }) {
+                                            Icon(Icons.Filled.Close, "Close selection", tint = ink) }
+                                        Text("${selected.size} " + tr(bn, "selected", "সিলেক্ট হয়েছে"),
+                                            color = ink, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = {
+                                            selected = list.map { it.uri.toString() }.toSet() }) {
+                                            Text(tr(bn, "Select all", "সব সিলেক্ট")) }
+                                    }
+                                    Row {
+                                        TextButton(enabled = !batchBusy,
+                                            onClick = { confirmBatchDelete = true }) {
+                                            Icon(Icons.Filled.Delete, null, tint = Color(0xFFF87171))
+                                            Text(tr(bn, "Delete", "ডিলিট"), color = Color(0xFFF87171)) }
+                                        TextButton(enabled = !batchBusy,
+                                            onClick = { batchMode = "move" }) {
+                                            Icon(Icons.Filled.DriveFileMove, null, tint = ink)
+                                            Text(tr(bn, "Move", "মুভ"), color = ink) }
+                                        TextButton(enabled = !batchBusy,
+                                            onClick = { batchMode = "copy" }) {
+                                            Icon(Icons.Filled.ContentCopy, null, tint = ink)
+                                            Text(tr(bn, "Copy", "কপি"), color = ink) }
+                                        if (batchBusy) CircularProgressIndicator(
+                                            Modifier.size(20.dp).padding(start = 8.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
                         if (list.isEmpty()) {
                             Text(tr(bn, "No videos found.", "কোনো ভিডিও পাওয়া যায়নি।"),
                                 color = ink.copy(alpha = 0.8f), modifier = Modifier.padding(24.dp))
@@ -599,7 +645,12 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                     VideoGridItem(v, ink, pal.light,
                                         isNew = isNewVideo(v.dateModified, System.currentTimeMillis(),
                                             prefs.watchedUris().contains(v.uri.toString())),
-                                        onClick = { onPlay(list, idx) })
+                                        selectionMode = selected.isNotEmpty(),
+                                        isSelected = selected.contains(v.uri.toString()),
+                                        onLongClick = { toggleSelect(v) },
+                                        onClick = {
+                                            if (selected.isNotEmpty()) toggleSelect(v)
+                                            else onPlay(list, idx) })
                                 }
                                 item { Spacer(Modifier.height(80.dp)) }
                             }
@@ -612,7 +663,12 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                                     finished = prefs.finished().contains(v.uri.toString()),
                                     lastWatched = prefs.lastWatched == v.uri.toString(),
                                     progress = watchedFraction(prefs.position(v.uri.toString()), v.durationMs),
-                                    onClick = { onPlay(list, idx) },
+                                    selectionMode = selected.isNotEmpty(),
+                                    isSelected = selected.contains(v.uri.toString()),
+                                    onLongClick = { toggleSelect(v) },
+                                    onClick = {
+                                        if (selected.isNotEmpty()) toggleSelect(v)
+                                        else onPlay(list, idx) },
                                     onFav = { prefs.toggleFavorite(v.uri.toString()); favs = prefs.favorites() },
                                     onRename = { renameTarget = v; renameText = v.title },
                                     onDelete = { deleteTarget = v },
@@ -740,6 +796,103 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                 Text(tr(bn, "Cancel", "বাতিল")) } },
             confirmButton = {})
     }
+    if (confirmBatchDelete) {
+        AlertDialog(onDismissRequest = { confirmBatchDelete = false },
+            title = { Text(tr(bn, "Delete ${selected.size} videos?",
+                "${selected.size}টি ভিডিও মুছবেন?")) },
+            text = { Text(tr(bn, "Selected videos will be deleted from the device.",
+                "সিলেক্ট করা ভিডিওগুলো ডিভাইস থেকে মুছে যাবে।")) },
+            confirmButton = {
+                Button(onClick = {
+                    val uris = videos.filter { selected.contains(it.uri.toString()) }
+                        .map { it.uri }
+                    confirmBatchDelete = false; selected = emptySet()
+                    scope.launch {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            try {
+                                val pi = MediaStore.createDeleteRequest(
+                                    ctx.contentResolver, uris)
+                                writeLauncher.launch(
+                                    IntentSenderRequest.Builder(pi.intentSender).build())
+                            } catch (e: Exception) { fileMsg = "Delete failed: ${e.message}" }
+                        } else {
+                            val n = withContext(Dispatchers.IO) {
+                                uris.count { u -> try {
+                                    ctx.contentResolver.delete(u, null, null) > 0
+                                } catch (_: Exception) { false } } }
+                            fileMsg = tr(bn, "$n videos deleted.", "$nটি ভিডিও মুছে গেছে।")
+                            refresh()
+                        }
+                    }
+                }) { Text(tr(bn, "Delete", "মুছুন")) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBatchDelete = false }) {
+                Text(tr(bn, "Cancel", "বাতিল")) } })
+    }
+    batchMode?.let { mode ->
+        val dests = remember(videos) {
+            val fromLib = videos.mapNotNull { v ->
+                val parent = v.path.substringBeforeLast('/', "")
+                parent.removePrefix("/storage/emulated/0/")
+                    .takeIf { it.isNotBlank() && !it.startsWith("/") } }
+            (listOf("Movies", "Download", "DCIM") + fromLib).distinct().sorted()
+        }
+        AlertDialog(onDismissRequest = { batchMode = null },
+            title = { Text(tr(bn,
+                if (mode == "move") "Move ${selected.size} videos to"
+                else "Copy ${selected.size} videos to",
+                if (mode == "move") "${selected.size}টি ভিডিও মুভ করুন"
+                else "${selected.size}টি ভিডিও কপি করুন")) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                dests.forEach { dest ->
+                    TextButton(onClick = {
+                        val items = videos.filter { selected.contains(it.uri.toString()) }
+                        batchMode = null; batchBusy = true
+                        scope.launch {
+                            val done = withContext(Dispatchers.IO) {
+                                items.count { v -> copyVideoTo(ctx, v, dest) } }
+                            batchBusy = false
+                            if (mode == "move" && done > 0) {
+                                val uris = items.map { it.uri }
+                                selected = emptySet()
+                                if (Build.VERSION.SDK_INT >= 30) {
+                                    try {
+                                        val pi = MediaStore.createDeleteRequest(
+                                            ctx.contentResolver, uris)
+                                        writeLauncher.launch(IntentSenderRequest
+                                            .Builder(pi.intentSender).build())
+                                        fileMsg = tr(bn,
+                                            "$done copied to $dest. Allow delete to finish move.",
+                                            "$doneটি $dest-এ কপি হয়েছে। মুভ শেষ করতে ডিলিটের অনুমতি দিন।")
+                                    } catch (e: Exception) {
+                                        fileMsg = "Move: $done copied, delete failed: ${e.message}" }
+                                } else {
+                                    withContext(Dispatchers.IO) { uris.forEach { u ->
+                                        try { ctx.contentResolver.delete(u, null, null) }
+                                        catch (_: Exception) {} } }
+                                    fileMsg = tr(bn, "$done videos moved to $dest.",
+                                        "$doneটি ভিডিও $dest-এ মুভ হয়েছে।")
+                                    refresh()
+                                }
+                            } else {
+                                selected = emptySet()
+                                fileMsg = if (done > 0) tr(bn,
+                                    "$done videos copied to $dest.",
+                                    "$doneটি ভিডিও $dest-এ কপি হয়েছে।")
+                                else tr(bn, "Copy failed.", "কপি হয়নি।")
+                                refresh()
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Filled.Folder, null)
+                        Spacer(Modifier.width(8.dp)); Text(dest)
+                    }
+                }
+            } },
+            dismissButton = { TextButton(onClick = { batchMode = null }) {
+                Text(tr(bn, "Cancel", "বাতিল")) } },
+            confirmButton = {})
+    }
     update?.let { u ->
         AlertDialog(onDismissRequest = { update = null },
             title = { Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}") },
@@ -772,11 +925,14 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
     isNew: Boolean, finished: Boolean, lastWatched: Boolean, progress: Float,
     onClick: () -> Unit, onFav: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit,
-    onShare: () -> Unit = {}, onHide: () -> Unit = {}, onAddPlaylist: () -> Unit = {}) {
+    onShare: () -> Unit = {}, onHide: () -> Unit = {}, onAddPlaylist: () -> Unit = {},
+    selectionMode: Boolean = false, isSelected: Boolean = false,
+    onLongClick: () -> Unit = {}) {
     val ctx = LocalContext.current
     var thumb by remember(v.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(v.id) {
@@ -789,8 +945,11 @@ fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
             } catch (_: Exception) { null }
         }
     }
-    GlassCard(Modifier.fillMaxWidth().clickable { onClick() }, light = light) {
+    GlassCard(Modifier.fillMaxWidth()
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick), light = light) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) Checkbox(checked = isSelected,
+                onCheckedChange = { onClick() })
             Box(Modifier.size(width = 104.dp, height = 62.dp).clip(RoundedCornerShape(10.dp))
                 .background(Color.Black.copy(alpha = 0.4f))) {
                 thumb?.let {
@@ -825,12 +984,12 @@ fun VideoRow(v: VideoItem, fav: Boolean, ink: Color, light: Boolean,
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
                 }
             }
-            IconButton(onClick = onFav) {
+            if (!selectionMode) IconButton(onClick = onFav) {
                 Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
                     tint = if (fav) Color(0xFFF472B6) else ink.copy(alpha = 0.7f))
             }
             var menu by remember { mutableStateOf(false) }
-            Box {
+            if (!selectionMode) Box {
                 IconButton(onClick = { menu = true }) {
                     Icon(Icons.Filled.MoreVert, "More", tint = ink.copy(alpha = 0.8f))
                 }
@@ -946,9 +1105,11 @@ fun SettingSwitch(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoGridItem(v: VideoItem, ink: Color, light: Boolean, isNew: Boolean,
-    onClick: () -> Unit) {
+    onClick: () -> Unit, selectionMode: Boolean = false, isSelected: Boolean = false,
+    onLongClick: () -> Unit = {}) {
     val ctx = LocalContext.current
     var thumb by remember(v.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(v.id) {
@@ -961,7 +1122,8 @@ fun VideoGridItem(v: VideoItem, ink: Color, light: Boolean, isNew: Boolean,
             } catch (_: Exception) { null }
         }
     }
-    GlassCard(Modifier.fillMaxWidth().clickable { onClick() }, light = light) {
+    GlassCard(Modifier.fillMaxWidth()
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick), light = light) {
         Column {
             Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(10.dp))
                 .background(Color.Black.copy(alpha = 0.4f))) {
@@ -970,6 +1132,9 @@ fun VideoGridItem(v: VideoItem, ink: Color, light: Boolean, isNew: Boolean,
                         contentScale = ContentScale.Crop)
                 } ?: Icon(Icons.Filled.Movie, null, tint = ink,
                     modifier = Modifier.align(Alignment.Center))
+                if (selectionMode) Checkbox(checked = isSelected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.align(Alignment.TopEnd))
                 if (isNew) Text("NEW", color = Color.White, fontSize = 9.sp,
                     modifier = Modifier.align(Alignment.TopStart)
                         .background(Color(0xFFDC2626), RoundedCornerShape(4.dp))
@@ -984,4 +1149,51 @@ fun VideoGridItem(v: VideoItem, ink: Color, light: Boolean, isNew: Boolean,
                 fontSize = 13.sp)
         }
     }
+}
+
+
+/** Copy one video into a public folder (relative path like "Movies") via
+ *  MediaStore, streaming so large files never load into memory. */
+fun copyVideoTo(ctx: android.content.Context, v: VideoItem, destRel: String): Boolean {
+    return try {
+        val ext = v.title.substringAfterLast('.', "mp4").lowercase()
+        val mime = when (ext) {
+            "mkv" -> "video/x-matroska"; "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"; "mov" -> "video/quicktime"
+            "3gp" -> "video/3gpp"; "ts" -> "video/mp2t"
+            "m4v" -> "video/x-m4v"; else -> "video/mp4"
+        }
+        val cv = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, v.title)
+            put(MediaStore.Video.Media.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, destRel)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            } else {
+                @Suppress("DEPRECATION")
+                put(MediaStore.Video.Media.DATA,
+                    "/storage/emulated/0/$destRel/${v.title}")
+            }
+        }
+        val out = ctx.contentResolver.insert(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return false
+        val ok = try {
+            ctx.contentResolver.openInputStream(v.uri)?.use { input ->
+                ctx.contentResolver.openOutputStream(out)?.use { output ->
+                    input.copyTo(output, 256 * 1024)
+                } ?: return false
+            } ?: return false
+            true
+        } catch (_: Exception) { false }
+        if (!ok) {
+            try { ctx.contentResolver.delete(out, null, null) } catch (_: Exception) {}
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val done = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0) }
+            ctx.contentResolver.update(out, done, null, null)
+        }
+        true
+    } catch (_: Exception) { false }
 }
