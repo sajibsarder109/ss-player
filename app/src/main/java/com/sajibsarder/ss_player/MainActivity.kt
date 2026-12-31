@@ -240,7 +240,7 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
         val now = System.currentTimeMillis()
         if (now - prefs.lastUpdateCheck > 24 * 3600_000L) {
             prefs.lastUpdateCheck = now
-            Updater.check()?.let { update = it }
+            Updater.check().first?.let { update = it }
         }
     }
 
@@ -548,8 +548,11 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                         onCheckUpdate = {
                             scope.launch {
                                 updateMsg = tr(bn, "Checking…", "চেক হচ্ছে…")
-                                val u = Updater.check()
+                                val (u, err) = Updater.check()
                                 if (u != null) { update = u; updateMsg = "" }
+                                else if (err != null) updateMsg = tr(bn,
+                                    "Update check failed: $err. Tap Check for updates to retry.",
+                                    "আপডেট চেক হয়নি: $err। আবার Check for updates চাপুন।")
                                 else updateMsg = tr(bn, "You are on the latest version (v$APP_VERSION).",
                                     "আপনি সর্বশেষ ভার্সনে আছেন (v$APP_VERSION)।")
                             }
@@ -904,7 +907,12 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
     }
     update?.let { u ->
         AlertDialog(onDismissRequest = { update = null },
-            title = { Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}") },
+            title = { Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}",
+                    Modifier.weight(1f))
+                IconButton(onClick = { update = null }) {
+                    Icon(Icons.Filled.Close, tr(bn, "Close", "বন্ধ করুন")) }
+            } },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("v$APP_VERSION → v${u.version}")

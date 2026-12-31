@@ -17,31 +17,63 @@ data class UpdateInfo(val version: String, val notes: String, val apkUrl: String
 object Updater {
     private const val API = "https://api.github.com/repos/sajibsarder109/ss-player/releases/latest"
 
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
+    /** Returns (update, error). error != null means the check itself failed;
+     *  the UI must say so, never claim "latest version" on a failed check. */
+    suspend fun check(): Pair<UpdateInfo?, String?> = withContext(Dispatchers.IO) {
+        var lastError = "unknown"
+        // 1) GitHub API (gives release notes + exact asset list).
         try {
             val conn = (URL(API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000; readTimeout = 15000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "SSPlayer")
+                setRequestProperty("Cache-Control", "no-cache")
             }
-            if (conn.responseCode != 200) return@withContext null
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
-            val tag = json.optString("tag_name")
-            if (!isNewerVersion(tag, APP_VERSION)) return@withContext null
-            val version = tag.removePrefix("v")
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            val abis = Build.SUPPORTED_ABIS.toList()
-            var chosen: JSONObject? = null
-            for (abi in abis) {
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i); val name = a.optString("name")
-                    if (name == "SSPlayer-v$version-$abi.apk" || name == "app-$abi-release.apk") { chosen = a; break }
+            if (conn.responseCode == 200) {
+                val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                val tag = json.optString("tag_name")
+                if (!isNewerVersion(tag, APP_VERSION)) return@withContext null to null
+                val version = tag.removePrefix("v")
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (abi in Build.SUPPORTED_ABIS) {
+                        for (i in 0 until assets.length()) {
+                            val a = assets.getJSONObject(i); val name = a.optString("name")
+                            if (name == "SSPlayer-v$version-$abi.apk")
+                                return@withContext UpdateInfo(version, json.optString("body"),
+                                    a.optString("browser_download_url"), name) to null
+                        }
+                    }
                 }
-                if (chosen != null) break
+                lastError = "no APK asset for this device in $tag"
+            } else lastError = "GitHub API HTTP ${conn.responseCode}"
+        } catch (e: Exception) { lastError = "GitHub API: ${e.message ?: e.javaClass.simpleName}" }
+        // 2) Fallback without the API (its unauthenticated rate limit is per-IP
+        //    and easily exhausted on shared mobile networks): the
+        //    /releases/latest page redirects to /releases/tag/vX.Y.Z, and the
+        //    asset URL follows our fixed naming.
+        try {
+            val conn = (URL("https://github.com/sajibsarder109/ss-player/releases/latest")
+                .openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000; readTimeout = 15000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "SSPlayer")
+                setRequestProperty("Cache-Control", "no-cache")
             }
-            val a = chosen ?: return@withContext null
-            UpdateInfo(version, json.optString("body"), a.optString("browser_download_url"), a.optString("name"))
-        } catch (_: Exception) { null }
+            val loc = conn.getHeaderField("Location") ?: ""
+            val tag = loc.substringAfterLast("/tag/", "")
+            if (tag.isBlank()) return@withContext null to "$lastError; no redirect (HTTP ${conn.responseCode})"
+            if (!isNewerVersion(tag, APP_VERSION)) return@withContext null to null
+            val version = tag.removePrefix("v")
+            val abi = Build.SUPPORTED_ABIS.firstOrNull {
+                it in listOf("arm64-v8a", "armeabi-v7a", "x86_64") } ?: "arm64-v8a"
+            val name = "SSPlayer-v$version-$abi.apk"
+            UpdateInfo(version, "",
+                "https://github.com/sajibsarder109/ss-player/releases/download/$tag/$name",
+                name) to null
+        } catch (e: Exception) {
+            null to "$lastError; fallback: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
     suspend fun download(ctx: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File? =
