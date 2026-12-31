@@ -240,7 +240,11 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
         val now = System.currentTimeMillis()
         if (now - prefs.lastUpdateCheck > 24 * 3600_000L) {
             prefs.lastUpdateCheck = now
-            Updater.check().first?.let { update = it }
+            Updater.check().first?.let { u ->
+                val snoozed = prefs.updateSnoozeVersion == u.version &&
+                    System.currentTimeMillis() < prefs.updateSnoozeUntil
+                if (!snoozed) update = u
+            }
         }
     }
 
@@ -910,7 +914,10 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
             title = { Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr(bn, "Update available", "আপডেট আছে") + " v${u.version}",
                     Modifier.weight(1f))
-                IconButton(onClick = { update = null }) {
+                IconButton(onClick = {
+                    prefs.updateSnoozeVersion = u.version
+                    prefs.updateSnoozeUntil = System.currentTimeMillis() + 7L * 24 * 3600_000
+                    update = null }) {
                     Icon(Icons.Filled.Close, tr(bn, "Close", "বন্ধ করুন")) }
             } },
             text = {
@@ -937,7 +944,10 @@ fun HomeScreen(prefs: Prefs, themeIdx: Int, onThemeChange: (Int) -> Unit,
                 }) { Text(tr(bn, "Download & install", "ডাউনলোড ও ইনস্টল")) }
             },
             dismissButton = {
-                TextButton(onClick = { update = null }) { Text(tr(bn, "Later", "পরে")) }
+                TextButton(onClick = {
+                    prefs.updateSnoozeVersion = u.version
+                    prefs.updateSnoozeUntil = System.currentTimeMillis() + 3L * 24 * 3600_000
+                    update = null }) { Text(tr(bn, "Later", "পরে")) }
             })
     }
 }

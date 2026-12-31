@@ -110,6 +110,9 @@ class Prefs(ctx: Context) {
     var bengali: Boolean get() = p.getBoolean("bn", false); set(v) = p.edit().putBoolean("bn", v).apply()
     var sort: String get() = p.getString("sort", "DATE")!!; set(v) = p.edit().putString("sort", v).apply()
     var lastUpdateCheck: Long get() = p.getLong("upd", 0); set(v) = p.edit().putLong("upd", v).apply()
+    // Update popup snooze: "Later" = 3 days, cross (X) = 7 days, per version.
+    var updateSnoozeUntil: Long get() = p.getLong("updSnoozeUntil", 0); set(v) = p.edit().putLong("updSnoozeUntil", v).apply()
+    var updateSnoozeVersion: String get() = p.getString("updSnoozeVer", "")!!; set(v) = p.edit().putString("updSnoozeVer", v).apply()
     var theme: Int get() = p.getInt("theme", 0); set(v) = p.edit().putInt("theme", v).apply()
     var clockBattery: Boolean get() = p.getBoolean("clockbat", false); set(v) = p.edit().putBoolean("clockbat", v).apply()
     /** "HW" or "SW" (software-prefer). Applies on next playback start. */
